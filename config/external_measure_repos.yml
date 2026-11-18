@@ -31,7 +31,9 @@ local_measure_roots:
 repos:
   - name: comstock
     url: https://github.com/NatLabRockies/comstock.git
-    ref: a4ff2f9689071cd5bf47e8d9ed53c8f026a7357d
+    # Pinned: later revisions require the comstock-typical gem in
+    # upgrade_hvac_exhaust_air_energy_or_heat_recovery, which BOSS does not bundle.
+    ref: 393de7bf86479537f42ea36c91dd2ec7ae1259ea
     measure_roots:
       - measures
       - resources/measures
