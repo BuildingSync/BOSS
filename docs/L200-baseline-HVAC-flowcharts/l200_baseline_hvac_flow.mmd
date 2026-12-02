@@ -74,10 +74,10 @@ flowchart TD
   SIZE --> TOPO["Plan = :topology"]
 
   TOPO --> OSW1["OSWArgPopulator:<br/>create_typical_building_from_model add_hvac = false<br/>append_step + set_step_argument (per step, no name collision)"]
-  OSW1 --> DIRS1["measure_paths include scenario_only repos<br/>(buildingsync-measures-gem via local_path ../../buildingsync-measures-gem)"]
+  OSW1 --> DIRS1["measure_paths include scenario_only repos<br/>(buildingsync-measures-gem from vendor/external_measures)"]
 
   FB["Plan = :fallback with reasons"] --> OSW2["create_typical_building_from_model add_hvac = true<br/>log warning per reason:<br/>'Keeping create_typical_building_from_model HVAC: …'"]
-  OSW2 --> DIRS2["measure_paths exclude scenario_only repos<br/>(sibling gem checkout not required)"]
+  OSW2 --> DIRS2["measure_paths exclude scenario_only repos<br/>(buildingsync-measures-gem not required)"]
 
   DIRS1 --> WRITE["Write baseline/in.osw"]
   DIRS2 --> WRITE

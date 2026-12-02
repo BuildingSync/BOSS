@@ -52,7 +52,11 @@ module BOSS
 
     # Repos marked scenario_only: true are omitted by default (fallback baselines) and are
     # only returned when include_scenario_only is true (e.g. HVAC topology baselines).
-    def resolved_measure_directories(include_scenario_only: false)
+    #
+    # With require_installed: true, a repo that is not installed, or a configured measure root
+    # that is missing from it, raises instead of being skipped with a warning. Callers that
+    # write workflows use this, because an OSW whose measures are missing fails when it runs.
+    def resolved_measure_directories(include_scenario_only: false, require_installed: false)
       return [] if !manifest_exists?
 
       directories = []
@@ -66,6 +70,11 @@ module BOSS
         end
 
         if !Dir.exist?(repo_root)
+          if require_installed
+            raise StandardError, "External measure repository '#{repo_entry['name']}' is not installed at #{repo_root}. " \
+                                 'Run `bundle exec rake measures:install_external` before writing an OSW.'
+          end
+
           message = "Repository '#{repo_entry['name']}' is not installed at #{repo_root}. Run rake measures:install_external."
           if defined?(OpenStudio) && OpenStudio.respond_to?(:logFree)
             OpenStudio.logFree(OpenStudio::Warn, 'BOSS.ExternalMeasureRepoManager.resolved_measure_directories', message)
@@ -81,6 +90,10 @@ module BOSS
             directories << root_abs_path
           else
             message = "Configured measure root '#{root_rel_path}' does not exist for repository '#{repo_entry['name']}' (#{root_abs_path})."
+            if require_installed
+              raise StandardError, "#{message} Run `bundle exec rake measures:install_external`, or fix measure_roots in #{@manifest_path}."
+            end
+
             if defined?(OpenStudio) && OpenStudio.respond_to?(:logFree)
               OpenStudio.logFree(OpenStudio::Warn, 'BOSS.ExternalMeasureRepoManager.resolved_measure_directories', message)
             else
@@ -136,6 +149,12 @@ module BOSS
 
       if repo.key?('local_path') && (repo.key?('url') || repo.key?('ref'))
         raise StandardError, "Repo '#{repo['name']}' must use either local_path or url/ref, not both"
+      end
+
+      # `git fetch origin <ref>` accepts tags, branches and full commit SHAs, but not short SHAs.
+      if repo['ref'].to_s.match?(/\A\h{7,39}\z/)
+        raise StandardError, "Repo '#{repo['name']}' ref '#{repo['ref']}' looks like a short commit SHA; " \
+                             "use the full 40-character SHA in #{@manifest_path}"
       end
 
       if repo.key?('scenario_only') && ![true, false].include?(repo['scenario_only'])

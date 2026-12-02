@@ -108,7 +108,9 @@ module BOSS
       manager = ExternalMeasureRepoManager.new
       local_measure_dirs = manager.local_measure_directories
       # Topology HVAC steps need buildingsync-measures-gem, which fallback baselines omit.
-      external_measure_dirs = manager.resolved_measure_directories(include_scenario_only: hvac_plan.topology?)
+      # Raise if a repo the OSW needs is not installed: the workflow would fail when it runs.
+      external_measure_dirs = manager.resolved_measure_directories(include_scenario_only: hvac_plan.topology?,
+                                                                   require_installed: true)
       discovered_measure_dirs = baseline_osw[:measure_paths] || []
 
       discovered_nonlocal_nonexternal = discovered_measure_dirs.reject do |path|
@@ -116,6 +118,7 @@ module BOSS
       end
 
       baseline_osw[:measure_paths] = ordered_unique(local_measure_dirs + discovered_nonlocal_nonexternal + external_measure_dirs)
+      verify_topology_measures(hvac_plan, baseline_osw[:measure_paths]) if hvac_plan.topology?
 
       local_file_paths = local_measure_dirs.map { |path| measure_path_to_files_path(path) }
       external_file_paths = external_measure_dirs.map { |path| measure_path_to_files_path(path) }
@@ -136,6 +139,23 @@ module BOSS
         return replaced if replaced != path
 
         File.expand_path(File.join(path, '..', 'files'))
+      end
+
+      # An installed buildingsync-measures-gem can still be on a ref that lacks a planned measure
+      # (for example an older branch), so check each topology step and the topology measure it
+      # calls before writing an OSW that would fail at run time.
+      def verify_topology_measures(hvac_plan, measure_paths)
+        names = hvac_plan.steps.flat_map do |step|
+          [step[:measure_dir_name], step.dig(:arguments, :topology_measure)]
+        end.compact.uniq
+        missing = names.reject do |name|
+          measure_paths.any? { |path| File.file?(File.join(path, name, 'measure.xml')) }
+        end
+        return if missing.empty?
+
+        raise StandardError, "The detailed HVAC baseline needs measures that are not in measure_paths: #{missing.join(', ')}. " \
+                             'Run `bundle exec rake measures:install_external`, and check that the buildingsync-measures-gem ' \
+                             "ref in #{EXTERNAL_MEASURE_REPOS_MANIFEST_PATH} includes them."
       end
 
       def ordered_unique(paths)

@@ -16,11 +16,6 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  # Pinned commit (buildingsync-measures-gem develop, includes PR #6) of the sibling checkout
-  # that config/external_measure_repos.yml loads via local_path.
-  BSYNC_MEASURES_REF: 57eec35b4d1d0c36dca3de2181a0164c35e75bd7
-
 jobs:
   unit:
     name: unit
@@ -38,13 +33,6 @@ jobs:
       uses: actions/checkout@v4
       with:
         path: BOSS
-    # Not released as a gem; config/external_measure_repos.yml loads it from ../buildingsync-measures-gem.
-    - name: Checkout buildingsync-measures-gem
-      uses: actions/checkout@v4
-      with:
-        repository: BuildingSync/buildingsync-measures-gem
-        ref: ${{ env.BSYNC_MEASURES_REF }}
-        path: buildingsync-measures-gem
     - name: Cache gems
       uses: actions/cache@v4
       with:
@@ -115,12 +103,6 @@ jobs:
       uses: actions/checkout@v4
       with:
         path: BOSS
-    - name: Checkout buildingsync-measures-gem
-      uses: actions/checkout@v4
-      with:
-        repository: BuildingSync/buildingsync-measures-gem
-        ref: ${{ env.BSYNC_MEASURES_REF }}
-        path: buildingsync-measures-gem
     - name: Cache gems
       uses: actions/cache@v4
       with:
