@@ -522,7 +522,9 @@ module BOSS
     # @param hvac_systems [REXML::Element] an HVACSystems element (or any parent of HVACSystem elements)
     # @return [Array<Result>]
     def select(hvac_systems)
-      Context.nodes(hvac_systems, 'HVACSystem').flat_map { |sys| _select_system(sys) }
+      systems = Context.nodes(hvac_systems, 'HVACSystem')
+      @shared_plants = _shared_plants(systems)
+      systems.flat_map { |sys| _select_system(sys) }
     end
 
     private
@@ -774,14 +776,27 @@ module BOSS
       !ids.empty? && ids.all? { |id| _explicit_no_hvac?(Context.new(sys, index[:delivery][id], index)) }
     end
 
+    PLANT_KINDS = {
+      heating_plant: 'Plants/HeatingPlants/HeatingPlant',
+      cooling_plant: 'Plants/CoolingPlants/CoolingPlant',
+      condenser_plant: 'Plants/CondenserPlants/CondenserPlant'
+    }.freeze
+
+    # Plants with a unique ID across all HVACSystems, so a system can reference a plant
+    # defined in another system (IDrefs are document-scoped).
+    def _shared_plants(systems)
+      PLANT_KINDS.transform_values do |path|
+        plants = systems.flat_map { |sys| Context.nodes(sys, path) }.select { |el| el.attributes['ID'] }
+        plants.group_by { |el| el.attributes['ID'] }.select { |_, els| els.length == 1 }.transform_values(&:first)
+      end
+    end
+
     def _index(sys)
       kinds = {
         delivery: 'HeatingAndCoolingSystems/Deliveries/Delivery',
         heating_source: 'HeatingAndCoolingSystems/HeatingSources/HeatingSource',
         cooling_source: 'HeatingAndCoolingSystems/CoolingSources/CoolingSource',
-        heating_plant: 'Plants/HeatingPlants/HeatingPlant',
-        cooling_plant: 'Plants/CoolingPlants/CoolingPlant',
-        condenser_plant: 'Plants/CondenserPlants/CondenserPlant',
+        **PLANT_KINDS,
         other: 'OtherHVACSystems/OtherHVACSystem'
       }
       seen = Hash.new(0)
@@ -794,6 +809,7 @@ module BOSS
           by_id[id] = el
         end
       end
+      PLANT_KINDS.each_key { |kind| index[kind] = (@shared_plants || {}).fetch(kind, {}).merge(index[kind]) }
       [index, seen.select { |_, count| count > 1 }.keys]
     end
 

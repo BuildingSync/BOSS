@@ -393,4 +393,24 @@ RSpec.describe BOSS::HvacTopologySelector do
       expect(results.last.configuration).to eq('Explicitly no HVAC')
     end
   end
+
+  describe 'plants shared across HVACSystems' do
+    let(:doc) do
+      path = File.expand_path('../../files/v2.7.0/example-primaryschool-level2.xml', __dir__)
+      REXML::Document.new(File.read(path))
+    end
+    let(:hvac_systems) { REXML::XPath.first(doc, "//*[local-name()='HVACSystems']") }
+
+    it 'resolves a heating plant defined in another HVACSystem' do
+      matches = described_class.new.select(hvac_systems).select { |r| r.status == :match }
+      expect(matches.map(&:measure).tally).to eq('hvac_packaged_rooftop_vav_hw_reheat' => 4,
+                                                  'hvac_packaged_rooftop_ac' => 3)
+    end
+
+    it 'still reports a plant ID that exists nowhere as conflicting input' do
+      REXML::XPath.each(doc, "//*[local-name()='SourceHeatingPlantID']") { |el| el.attributes['IDref'] = 'NOPE' }
+      results = described_class.new.select(hvac_systems).select { |r| r.measure.nil? && r.status == :conflicting_input }
+      expect(results.flat_map(&:messages).join).to include("'NOPE' does not resolve to a heating_plant")
+    end
+  end
 end
