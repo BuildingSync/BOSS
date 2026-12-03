@@ -52,7 +52,11 @@ module BOSS
 
     # Repos marked scenario_only: true are omitted by default (fallback baselines) and are
     # only returned when include_scenario_only is true (e.g. HVAC topology baselines).
-    def resolved_measure_directories(include_scenario_only: false)
+    #
+    # With require_installed: true, a repo that is not installed, or a configured measure root
+    # that is missing from it, raises instead of being skipped with a warning. Callers that
+    # write workflows use this, because an OSW whose measures are missing fails when it runs.
+    def resolved_measure_directories(include_scenario_only: false, require_installed: false)
       return [] if !manifest_exists?
 
       directories = []
@@ -66,6 +70,11 @@ module BOSS
         end
 
         if !Dir.exist?(repo_root)
+          if require_installed
+            raise StandardError, "External measure repository '#{repo_entry['name']}' is not installed at #{repo_root}. " \
+                                 'Run `bundle exec rake measures:install_external` before writing an OSW.'
+          end
+
           message = "Repository '#{repo_entry['name']}' is not installed at #{repo_root}. Run rake measures:install_external."
           if defined?(OpenStudio) && OpenStudio.respond_to?(:logFree)
             OpenStudio.logFree(OpenStudio::Warn, 'BOSS.ExternalMeasureRepoManager.resolved_measure_directories', message)
@@ -75,12 +84,18 @@ module BOSS
           next
         end
 
+        verify_pinned_commit(repo_entry, repo_root) if require_installed
+
         repo_entry['measure_roots'].each do |root_rel_path|
           root_abs_path = File.expand_path(File.join(repo_root, root_rel_path))
           if Dir.exist?(root_abs_path)
             directories << root_abs_path
           else
             message = "Configured measure root '#{root_rel_path}' does not exist for repository '#{repo_entry['name']}' (#{root_abs_path})."
+            if require_installed
+              raise StandardError, "#{message} Run `bundle exec rake measures:install_external`, or fix measure_roots in #{@manifest_path}."
+            end
+
             if defined?(OpenStudio) && OpenStudio.respond_to?(:logFree)
               OpenStudio.logFree(OpenStudio::Warn, 'BOSS.ExternalMeasureRepoManager.resolved_measure_directories', message)
             else
@@ -138,6 +153,12 @@ module BOSS
         raise StandardError, "Repo '#{repo['name']}' must use either local_path or url/ref, not both"
       end
 
+      # `git fetch origin <ref>` accepts tags, branches and full commit SHAs, but not short SHAs.
+      if repo['ref'].to_s.match?(/\A\h{7,39}\z/)
+        raise StandardError, "Repo '#{repo['name']}' ref '#{repo['ref']}' looks like a short commit SHA; " \
+                             "use the full 40-character SHA in #{@manifest_path}"
+      end
+
       if repo.key?('scenario_only') && ![true, false].include?(repo['scenario_only'])
         raise StandardError, "Repo '#{repo['name']}' scenario_only must be true or false"
       end
@@ -174,6 +195,23 @@ module BOSS
 
     def local_repo?(repo_entry)
       repo_entry.key?('local_path')
+    end
+
+    # After a manifest ref bump, an old vendor checkout would otherwise be used silently.
+    # Only full-SHA refs can be checked offline; tags and branches are not compared.
+    def verify_pinned_commit(repo_entry, repo_root)
+      return if local_repo?(repo_entry)
+      return if !repo_entry['ref'].to_s.match?(/\A\h{40}\z/)
+      return if !Dir.exist?(File.join(repo_root, '.git'))
+
+      stdout, _stderr, status = Open3.capture3('git', '-C', repo_root, 'rev-parse', 'HEAD')
+      return if !status.success?
+
+      installed = stdout.strip
+      return if installed.casecmp?(repo_entry['ref'])
+
+      raise StandardError, "External measure repository '#{repo_entry['name']}' is installed at #{installed}, " \
+                           "but #{@manifest_path} pins #{repo_entry['ref']}. Run `bundle exec rake measures:install_external`."
     end
 
     def repo_checkout_dir(repo_entry)

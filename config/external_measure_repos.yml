@@ -13,7 +13,12 @@ local_measure_roots:
 # For each repo:
 # - name: local checkout folder name under vendor/external_measures
 # - url: git repository URL
-# - ref: pinned tag/branch/commit to checkout
+# - ref: what to check out: a release tag, a full 40-character commit SHA, or a branch.
+#   Prefer a release tag, or a full commit SHA when there is no release yet. A branch can
+#   move under us, so the same BOSS commit and XML could produce a different baseline from
+#   one install to the next. Use a branch only temporarily, during development. Short SHAs
+#   do not work: install fetches the ref by name with `git fetch --depth 1 origin <ref>`.
+#   rake measures:install_external checks out the ref again on every run.
 # - local_path (instead of url/ref): existing local checkout, relative to this file.
 #   BOSS uses it in place and never runs Git against it; a missing path is an error.
 # - measure_roots: one or more paths inside the repo that contain measure directories
@@ -26,15 +31,20 @@ local_measure_roots:
 repos:
   - name: comstock
     url: https://github.com/NatLabRockies/comstock.git
-    ref: main
+    ref: a4ff2f9689071cd5bf47e8d9ed53c8f026a7357d
     measure_roots:
       - measures
       - resources/measures
 
-  # BuildingSync HVAC topology measures. Not released as a gem, so BOSS
-  # loads the sibling checkout ../buildingsync-measures-gem (CI pins its commit).
+  # BuildingSync HVAC topology measures. Not released as a gem yet, so BOSS installs them from
+  # GitHub with rake measures:install_external. The ref is pinned to a commit on the
+  # add-hvac_heating_with_terminal_cooling-measure branch; switch to a release tag once
+  # buildingsync-measures-gem publishes one.
+  # To test against a local checkout instead, replace url/ref with
+  # local_path: ../../buildingsync-measures-gem
   - name: buildingsync-measures-gem
-    local_path: ../../buildingsync-measures-gem
+    url: https://github.com/BuildingSync/buildingsync-measures-gem.git
+    ref: 6ee630f71d5da01df79a2c0dab40b1e978c51556
     measure_roots:
       - lib/measures
     scenario_only: true

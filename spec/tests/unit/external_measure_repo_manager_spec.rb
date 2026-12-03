@@ -263,6 +263,69 @@ RSpec.describe BOSS::ExternalMeasureRepoManager do
       end
     end
 
+    it 'raises an actionable error for a repo that is not installed when require_installed is true' do
+      Dir.mktmpdir do |dir|
+        install_dir = File.join(dir, 'vendor')
+        FileUtils.mkdir_p(install_dir)
+
+        yaml = <<~YAML
+          repos:
+            - name: missing_repo
+              url: https://example.com/repo.git
+              ref: main
+              measure_roots:
+                - measures
+        YAML
+        path = write_manifest(dir, yaml)
+
+        expect { manager_for(path, install_dir).resolved_measure_directories(require_installed: true) }
+          .to raise_error(StandardError, /'missing_repo' is not installed .*rake measures:install_external/)
+      end
+    end
+
+    it 'raises for a missing scenario_only repo only when it is requested' do
+      Dir.mktmpdir do |dir|
+        install_dir = File.join(dir, 'vendor')
+        FileUtils.mkdir_p(install_dir)
+
+        yaml = <<~YAML
+          repos:
+            - name: topology_repo
+              url: https://example.com/repo.git
+              ref: main
+              measure_roots:
+                - measures
+              scenario_only: true
+        YAML
+        path = write_manifest(dir, yaml)
+        mgr = manager_for(path, install_dir)
+
+        expect(mgr.resolved_measure_directories(require_installed: true)).to eq []
+        expect { mgr.resolved_measure_directories(include_scenario_only: true, require_installed: true) }
+          .to raise_error(StandardError, /'topology_repo' is not installed/)
+      end
+    end
+
+    it 'raises for a missing measure_root when require_installed is true' do
+      Dir.mktmpdir do |dir|
+        install_dir = File.join(dir, 'vendor')
+        FileUtils.mkdir_p(File.join(install_dir, 'my_repo'))
+
+        yaml = <<~YAML
+          repos:
+            - name: my_repo
+              url: https://example.com/repo.git
+              ref: main
+              measure_roots:
+                - measures
+        YAML
+        path = write_manifest(dir, yaml)
+
+        expect { manager_for(path, install_dir).resolved_measure_directories(require_installed: true) }
+          .to raise_error(StandardError, /measure root 'measures' does not exist for repository 'my_repo'/)
+      end
+    end
+
     it 'deduplicates identical resolved paths across repos' do
       Dir.mktmpdir do |dir|
         install_dir = File.join(dir, 'vendor')
@@ -367,6 +430,35 @@ RSpec.describe BOSS::ExternalMeasureRepoManager do
         YAML
         path = write_manifest(dir, yaml)
         expect { manager_for(path, dir).configured? }.to raise_error(StandardError, /either local_path or url/)
+      end
+    end
+    it 'rejects a short commit SHA as ref' do
+      Dir.mktmpdir do |dir|
+        yaml = <<~YAML
+          repos:
+            - name: my_repo
+              url: https://example.com/repo.git
+              ref: 57eec35
+              measure_roots: [lib/measures]
+        YAML
+        path = write_manifest(dir, yaml)
+        expect { manager_for(path, dir).configured? }.to raise_error(StandardError, /full 40-character SHA/)
+      end
+    end
+
+    it 'accepts a full commit SHA, a tag, or a branch as ref' do
+      ['57eec35b4d1d0c36dca3de2181a0164c35e75bd7', 'v1.0.0', 'develop'].each do |ref|
+        Dir.mktmpdir do |dir|
+          yaml = <<~YAML
+            repos:
+              - name: my_repo
+                url: https://example.com/repo.git
+                ref: #{ref}
+                measure_roots: [lib/measures]
+          YAML
+          path = write_manifest(dir, yaml)
+          expect(manager_for(path, dir).configured?).to be true
+        end
       end
     end
   end
