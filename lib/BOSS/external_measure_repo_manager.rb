@@ -84,6 +84,8 @@ module BOSS
           next
         end
 
+        verify_pinned_commit(repo_entry, repo_root) if require_installed
+
         repo_entry['measure_roots'].each do |root_rel_path|
           root_abs_path = File.expand_path(File.join(repo_root, root_rel_path))
           if Dir.exist?(root_abs_path)
@@ -193,6 +195,23 @@ module BOSS
 
     def local_repo?(repo_entry)
       repo_entry.key?('local_path')
+    end
+
+    # After a manifest ref bump, an old vendor checkout would otherwise be used silently.
+    # Only full-SHA refs can be checked offline; tags and branches are not compared.
+    def verify_pinned_commit(repo_entry, repo_root)
+      return if local_repo?(repo_entry)
+      return if !repo_entry['ref'].to_s.match?(/\A\h{40}\z/)
+      return if !Dir.exist?(File.join(repo_root, '.git'))
+
+      stdout, _stderr, status = Open3.capture3('git', '-C', repo_root, 'rev-parse', 'HEAD')
+      return if !status.success?
+
+      installed = stdout.strip
+      return if installed.casecmp?(repo_entry['ref'])
+
+      raise StandardError, "External measure repository '#{repo_entry['name']}' is installed at #{installed}, " \
+                           "but #{@manifest_path} pins #{repo_entry['ref']}. Run `bundle exec rake measures:install_external`."
     end
 
     def repo_checkout_dir(repo_entry)
