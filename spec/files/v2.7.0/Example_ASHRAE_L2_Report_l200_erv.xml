@@ -717,10 +717,10 @@
                     <auc:DemandControlVentilation>false</auc:DemandControlVentilation>
                   </auc:MechanicalVentilation>
                 </auc:OtherHVACType>
+                <auc:Integration>Integrated with central air distribution</auc:Integration>
                 <auc:LinkedDeliveryIDs>
                   <auc:LinkedDeliveryID IDref="Delivery-45022120"></auc:LinkedDeliveryID>
                 </auc:LinkedDeliveryIDs>
-                <auc:Integration>Integrated with central air distribution</auc:Integration>
               </auc:OtherHVACSystem>
             </auc:OtherHVACSystems>
             <auc:LinkedPremises>
