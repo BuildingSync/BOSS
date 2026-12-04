@@ -187,6 +187,8 @@ bundle exec boss help [COMMAND]
 - `-w`, `--epw_path` (optional): path to a weather `.epw` file, relative to the current working directory or absolute; BOSS stores it as an absolute path in the generated OSW. If omitted, BOSS derives weather from the BuildingSync file when possible
 - `-v`, `--standard_version` (optional): modeling standard used by BOSS, such as `ASHRAE90.1` or `CaliforniaTitle24` (defaults to `ASHRAE90.1`)
 - `-r`, `--run` (optional, `write_baseline_osw` only): run the baseline workflow after writing the OSW
+- `--require_l200` (optional, `write_baseline_osw` only): fail instead of falling back to `create_typical_building_from_model` HVAC when the BuildingSync HVAC records cannot be mapped to the split HVAC measures
+- `--[no-]allow_approximations` (optional, `write_baseline_osw` only, default on): accept HVAC records that BOSS models by policy or as an approximation, such as ComStock heat or energy recovery, and log them as warnings. `--no-allow_approximations` keeps the mapping document's blocking rules for those records. Records that name no separate ventilation equipment or integrate outdoor air with the conditioning system do not block when their `LinkedDeliveryIDs` resolve to conditioned deliveries (mapping document rows 88 and 89). Every note is listed in `baseline/hvac_mapping_report.json`. Combine `--no-allow_approximations --require_l200` for a run that uses the audited HVAC exactly as the mapping document allows, or fails
 
 ### CLI Example: Write a baseline OSW
 

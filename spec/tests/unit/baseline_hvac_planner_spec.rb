@@ -219,6 +219,116 @@ RSpec.describe BOSS::BaselineHvacPlanner do
     end
   end
 
+  describe 'notes' do
+    ptac_path = File.expand_path('../../files/v2.7.0/l200_hvac/l200_ptac.xml', __dir__)
+    # l200_ptac.xml plus one OtherHVACSystem linked to its only delivery.
+    ptac_with = lambda do |other_xml|
+      text = File.read(ptac_path)
+      prefix = text[/<(\w+:)?HVACSystem ID="HVACSystem-1"/, 1].to_s
+      xml = "<OtherHVACSystems>#{other_xml}</OtherHVACSystems>".gsub(%r{<(/?)([A-Za-z])}, "<\\1#{prefix}\\2")
+      doc = REXML::Document.new(text.sub("</#{prefix}HVACSystem>", "#{xml}</#{prefix}HVACSystem>"), ignore_whitespace_nodes: :all)
+      REXML::XPath.first(doc, "//*[local-name()='HVACSystems']")
+    end
+    record = lambda do |ventilation, integration: 'Stand-alone'|
+      "<OtherHVACSystem ID=\"O-1\"><OtherHVACType><MechanicalVentilation>#{ventilation}</MechanicalVentilation></OtherHVACType>" \
+        "<Integration>#{integration}</Integration>" \
+        '<LinkedDeliveryIDs><LinkedDeliveryID IDref="Delivery-1"/></LinkedDeliveryIDs></OtherHVACSystem>'
+    end
+
+    {
+      'integrated outdoor air' => [record.call('<VentilationType>Supply only</VentilationType>',
+                                               integration: 'Integrated with central air distribution'), 'integrated'],
+      'VentilationType None' => [record.call('<VentilationType>None</VentilationType>'), 'no_hvac'],
+      'untyped MechanicalVentilation' => [record.call('<DemandControlVentilation>false</DemandControlVentilation>'), 'missing_input']
+    }.each do |label, (other_xml, status)|
+      it "plans topology for l200_ptac.xml plus #{label}, with one note" do
+        plan = described_class.new.plan(ptac_with.call(other_xml), '90.1-2013')
+
+        expect(plan.status).to eq(:topology), plan.messages.join("\n")
+        expect(plan.messages).to eq([])
+        expect(plan.steps.first[:arguments][:topology_measure]).to eq('hvac_ptac')
+        expect(plan.note_entries.length).to eq(1)
+        expect(plan.note_entries.first).to include(level: :info, basis: :doc, applied: true)
+        expect(plan.note_entries.first[:text]).to include("(#{status}, doc; O-1, Delivery-1)")
+      end
+    end
+
+    it 'keeps recovery on topology when the ERV file also has an integrated outdoor-air note' do
+      path = File.expand_path('../../files/v2.7.0/Example_ASHRAE_L2_Report_l200_erv.xml', __dir__)
+      integrated = '<auc:OtherHVACSystem ID="O-INT"><auc:OtherHVACType><auc:MechanicalVentilation>' \
+                   '<auc:VentilationType>Supply only</auc:VentilationType></auc:MechanicalVentilation></auc:OtherHVACType>' \
+                   '<auc:Integration>Integrated with central air distribution</auc:Integration><auc:LinkedDeliveryIDs>' \
+                   '<auc:LinkedDeliveryID IDref="Delivery-45022120"/></auc:LinkedDeliveryIDs></auc:OtherHVACSystem>'
+      doc = REXML::Document.new(File.read(path).sub('</auc:OtherHVACSystems>', "#{integrated}</auc:OtherHVACSystems>"),
+                                ignore_whitespace_nodes: :all)
+      reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+      plan = described_class.new.plan(reader.get_hvac_systems_xml, reader.get_standard_template)
+
+      expect(plan.status).to eq(:topology), plan.messages.join("\n")
+      expect(plan.steps.last[:measure_dir_name]).to eq('modify_existing_heat_recovery')
+      expect(plan.note_entries.map { |n| n.slice(:level, :basis, :applied) })
+        .to eq([{ level: :warn, basis: :policy, applied: true }, { level: :info, basis: :doc, applied: true }])
+      expect(plan.note_entries.last[:text]).to include('(integrated, doc; O-INT, Delivery-45022120)')
+    end
+
+    it 'falls back on a blocking record and keeps the notes' do
+      note = result.call(status: :no_hvac, configuration: 'None', messages: ['names nothing'], record_ids: ['O-1'])
+      note.blocking = false
+      note.basis = :doc
+      plan = plan_for([result.call, note,
+                       result.call(status: :not_mappable, configuration: 'Humidifier', messages: ['no measure'])], hvac_systems)
+
+      expect(plan.status).to eq(:fallback)
+      expect(plan.messages).to eq(['Humidifier (not_mappable): no measure'])
+      expect(plan.note_entries.map { |n| n[:text] }).to eq(['None (no_hvac, doc; O-1): names nothing'])
+    end
+
+    it 'falls back with found 0 when every record is a note' do
+      note = result.call(status: :integrated, configuration: 'Integrated', messages: ['integrated'], record_ids: ['O-1'])
+      note.blocking = false
+      note.basis = :doc
+      plan = plan_for([note], hvac_systems)
+
+      expect(plan.status).to eq(:fallback)
+      expect(plan.messages.join).to match(/found 0; the HVAC records carry only notes/)
+      expect(plan.notes).to eq([note])
+    end
+
+    it 'deduplicates notes by configuration and text, and marks policy matches not applied on fallback' do
+      notes = ['O-1', 'O-2'].map do |id|
+        note = result.call(status: :integrated, configuration: 'Integrated', messages: ['integrated'], record_ids: [id])
+        note.blocking = false
+        note.basis = :doc
+        note
+      end
+      recovery = result.call(measure: 'upgrade_hvac_exhaust_air_energy_or_heat_recovery', configuration: 'Recovery',
+                             messages: ['ComStock'], record_ids: ['O-3'], group_key: [:recovery, 'O-3'])
+      recovery.basis = :policy
+      recovery.measure_arguments = { 'ventilation_type' => 'Heat recovery ventilator' }
+      plan = plan_for(notes + [recovery, result.call(premises: [{ type: 'ThermalZone', id: 'TZ-1' }])], hvac_systems)
+
+      expect(plan.status).to eq(:fallback)
+      expect(plan.note_entries).to eq(
+        [{ level: :info, basis: :doc, applied: true, text: 'Integrated (integrated, doc; O-1, O-2): integrated' },
+         { level: :warn, basis: :policy, applied: false, text: 'Recovery (match, policy; O-3): ComStock (not applied)' }]
+      )
+    end
+
+    it 'defaults notes to empty for plans built without them' do
+      expect(described_class::Plan.new(status: :fallback, steps: [], messages: []).note_entries).to eq([])
+    end
+
+    it 'falls back for ComStock recovery when approximations are off' do
+      path = File.expand_path('../../files/v2.7.0/Example_ASHRAE_L2_Report_l200_erv.xml', __dir__)
+      doc = REXML::Document.new(File.read(path), ignore_whitespace_nodes: :all)
+      reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+      plan = described_class.new(allow_approximations: false).plan(reader.get_hvac_systems_xml, reader.get_standard_template)
+
+      expect(plan.status).to eq(:fallback)
+      expect(plan.messages.join).to match(/Exhaust air heat .* row 83/)
+    end
+  end
+
   describe '.proposed_system_ids' do
     def systems_with_measures(measure_xml)
       xml = <<~XML
