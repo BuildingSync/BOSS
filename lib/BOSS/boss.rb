@@ -10,6 +10,7 @@ require 'fileutils'
 require 'BOSS/buildingsync_reader/buildingsync_reader'
 require 'BOSS/osw_arg_populator'
 require 'BOSS/external_measure_repo_manager'
+require 'BOSS/baseline_hvac_planner'
 
 require 'openstudio/common_measures'
 require 'openstudio/model_articulation'
@@ -21,8 +22,12 @@ module BOSS
     # @param output_dir [String]
     # @param epw_file_path [String] if provided, full/path/to/my.epw
     # @param standard_to_be_used [String]
+    # @param require_l200 [Boolean] raise instead of falling back to create_typical HVAC
+    # @param allow_approximations [Boolean] allow HVAC records BOSS accepts by policy or as an
+    #   approximation (logged at WARN); false keeps the mapping doc's blocking status for them
     class << self
-    def write_baseline_osw(xml_file_path, output_dir, epw_file_path, standard_to_be_used)
+    def write_baseline_osw(xml_file_path, output_dir, epw_file_path, standard_to_be_used, require_l200: false,
+                           allow_approximations: true)
       # check file exists
       if !File.exist?(xml_file_path)
         message = "File '#{xml_file_path}' does not exist"
@@ -35,47 +40,13 @@ module BOSS
       bsync_doc = REXML::Document.new(xml_data, ignore_whitespace_nodes: :all)
       bsync_reader = BOSS::BuildingSyncReader.new(bsync_doc, epw_file_path, standard_to_be_used)
 
-      # start with an empty baseline workflow
-      file = File.read(EMPTY_BASELINE_OSW_PATH)
-      baseline_osw = JSON.parse(file, symbolize_names: true)
-
-      # populate the baseline measures
-      OSWArgPopulator::populate_set_run_period_args(baseline_osw, bsync_reader)
-      OSWArgPopulator::populate_change_building_location_args(baseline_osw, bsync_reader)
-
-      OSWArgPopulator::populate_create_bar_from_building_type_ratios_args(baseline_osw, bsync_reader)
-      OSWArgPopulator::populate_create_typical_building_from_model_args(baseline_osw, bsync_reader)
-
-      OSWArgPopulator::populate_set_lighting_loads_by_LPD_args(baseline_osw, bsync_reader)
-      OSWArgPopulator::populate_set_electric_equipment_loads_by_epd_args(baseline_osw, bsync_reader)
-      OSWArgPopulator::populate_replace_baseline_windows_args(baseline_osw, bsync_reader)
-
-      OSWArgPopulator::populate_openstudio_results_args(baseline_osw, bsync_reader)
-
-      # Gather extension-derived paths (typically gem-based measures/files) from ObjectSpace.
-      OpenStudio::Extension.configure_osw(baseline_osw)
-
-      # Force ordering: local BOSS measures, extension-discovered (gems), then external repos.
-      manager = ExternalMeasureRepoManager.new
-      local_measure_dirs = manager.local_measure_directories
-      external_measure_dirs = manager.resolved_measure_directories
-      discovered_measure_dirs = baseline_osw[:measure_paths] || []
-
-      discovered_nonlocal_nonexternal = discovered_measure_dirs.reject do |path|
-        local_measure_dirs.include?(path) || external_measure_dirs.include?(path)
+      hvac_plan = plan_baseline_hvac(bsync_reader, allow_approximations:)
+      if require_l200 && !hvac_plan.topology?
+        message = "L200 HVAC topology required but the baseline would fall back: #{hvac_plan.messages.join(' ')}"
+        OpenStudio.logFree(OpenStudio::Error, 'BOSS.write_baseline_osw', message)
+        raise message
       end
-
-      baseline_osw[:measure_paths] = ordered_unique(local_measure_dirs + discovered_nonlocal_nonexternal + external_measure_dirs)
-
-      local_file_paths = local_measure_dirs.map { |path| measure_path_to_files_path(path) }
-      external_file_paths = external_measure_dirs.map { |path| measure_path_to_files_path(path) }
-      discovered_file_paths = baseline_osw[:file_paths] || []
-
-      discovered_file_nonlocal_nonexternal = discovered_file_paths.reject do |path|
-        local_file_paths.include?(path) || external_file_paths.include?(path)
-      end
-
-      baseline_osw[:file_paths] = ordered_unique(local_file_paths + discovered_file_nonlocal_nonexternal + external_file_paths)
+      baseline_osw = build_baseline_osw(bsync_reader, hvac_plan:)
 
       # write to file
       workflow_dir = File.join(output_dir, 'baseline')
@@ -84,6 +55,10 @@ module BOSS
       File.open(osw_path, 'w') do |file|
         file << JSON.pretty_generate(baseline_osw)
       end
+      report = { status: hvac_plan.status, allow_approximations:,
+                 hvac_steps: hvac_plan.steps.map { |step| step[:measure_dir_name] },
+                 messages: hvac_plan.messages, notes: hvac_plan.note_entries }
+      File.write(File.join(workflow_dir, 'hvac_mapping_report.json'), JSON.pretty_generate(report))
       osw_path
     end
 
@@ -110,12 +85,99 @@ module BOSS
 
       private
 
+    def plan_baseline_hvac(bsync_reader, allow_approximations: true)
+      hvac_systems = bsync_reader.get_hvac_systems_xml
+      BaselineHvacPlanner.new(allow_approximations:)
+                         .plan(hvac_systems, bsync_reader.get_standard_template,
+                               exclude_system_ids: BaselineHvacPlanner.proposed_system_ids(hvac_systems))
+    end
+
+    # Returns a new, unsaved baseline OSW hash for the given reader.
+    def build_baseline_osw(bsync_reader, hvac_plan: plan_baseline_hvac(bsync_reader))
+      # start with an empty baseline workflow
+      file = File.read(EMPTY_BASELINE_OSW_PATH)
+      baseline_osw = JSON.parse(file, symbolize_names: true)
+
+      # populate the baseline measures
+      OSWArgPopulator::populate_set_run_period_args(baseline_osw, bsync_reader)
+      OSWArgPopulator::populate_change_building_location_args(baseline_osw, bsync_reader)
+
+      OSWArgPopulator::populate_create_bar_from_building_type_ratios_args(baseline_osw, bsync_reader)
+      OSWArgPopulator::populate_create_typical_building_from_model_args(baseline_osw, bsync_reader,
+                                                                        add_hvac: !hvac_plan.topology?)
+      if hvac_plan.topology?
+        hvac_plan.steps.each { |step| OSWArgPopulator.append_step(baseline_osw, step) }
+      else
+        hvac_plan.messages.each do |message|
+          BOSS.BOSS_logger.warn("BOSS.Boss: Keeping create_typical_building_from_model HVAC: #{message}")
+        end
+      end
+      # Interim note logging; D4 moves this into the planning log block.
+      hvac_plan.note_entries.each do |note|
+        BOSS.BOSS_logger.send(note[:level], "BOSS.Boss: HVAC note: #{note[:text]}")
+      end
+
+      OSWArgPopulator::populate_set_lighting_loads_by_LPD_args(baseline_osw, bsync_reader)
+      OSWArgPopulator::populate_set_electric_equipment_loads_by_epd_args(baseline_osw, bsync_reader)
+      OSWArgPopulator::populate_replace_baseline_windows_args(baseline_osw, bsync_reader)
+
+      OSWArgPopulator::populate_openstudio_results_args(baseline_osw, bsync_reader)
+
+      # Gather extension-derived paths (typically gem-based measures/files) from ObjectSpace.
+      OpenStudio::Extension.configure_osw(baseline_osw)
+
+      # Force ordering: local BOSS measures, extension-discovered (gems), then external repos.
+      manager = ExternalMeasureRepoManager.new
+      local_measure_dirs = manager.local_measure_directories
+      # Topology HVAC steps need buildingsync-measures-gem, which fallback baselines omit.
+      # Raise if a repo the OSW needs is not installed: the workflow would fail when it runs.
+      external_measure_dirs = manager.resolved_measure_directories(include_scenario_only: hvac_plan.topology?,
+                                                                   require_installed: true)
+      discovered_measure_dirs = baseline_osw[:measure_paths] || []
+
+      discovered_nonlocal_nonexternal = discovered_measure_dirs.reject do |path|
+        local_measure_dirs.include?(path) || external_measure_dirs.include?(path)
+      end
+
+      baseline_osw[:measure_paths] = ordered_unique(local_measure_dirs + discovered_nonlocal_nonexternal + external_measure_dirs)
+      verify_topology_measures(hvac_plan, baseline_osw[:measure_paths]) if hvac_plan.topology?
+
+      local_file_paths = local_measure_dirs.map { |path| measure_path_to_files_path(path) }
+      external_file_paths = external_measure_dirs.map { |path| measure_path_to_files_path(path) }
+      discovered_file_paths = baseline_osw[:file_paths] || []
+
+      discovered_file_nonlocal_nonexternal = discovered_file_paths.reject do |path|
+        local_file_paths.include?(path) || external_file_paths.include?(path)
+      end
+
+      baseline_osw[:file_paths] = ordered_unique(local_file_paths + discovered_file_nonlocal_nonexternal + external_file_paths)
+
+      baseline_osw
+    end
+
       def measure_path_to_files_path(measure_path)
         path = measure_path.to_s
         replaced = path.sub(%r{/measures/?$}, '/files')
         return replaced if replaced != path
 
         File.expand_path(File.join(path, '..', 'files'))
+      end
+
+      # An installed buildingsync-measures-gem can still be on a ref that lacks a planned measure
+      # (for example an older branch), so check each topology step and the topology measure it
+      # calls before writing an OSW that would fail at run time.
+      def verify_topology_measures(hvac_plan, measure_paths)
+        names = hvac_plan.steps.flat_map do |step|
+          [step[:measure_dir_name], step.dig(:arguments, :topology_measure)]
+        end.compact.uniq
+        missing = names.reject do |name|
+          measure_paths.any? { |path| File.file?(File.join(path, name, 'measure.xml')) }
+        end
+        return if missing.empty?
+
+        raise StandardError, "The detailed HVAC baseline needs measures that are not in measure_paths: #{missing.join(', ')}. " \
+                             'Run `bundle exec rake measures:install_external`, and check that the buildingsync-measures-gem ' \
+                             "ref in #{EXTERNAL_MEASURE_REPOS_MANIFEST_PATH} includes them."
       end
 
       def ordered_unique(paths)
