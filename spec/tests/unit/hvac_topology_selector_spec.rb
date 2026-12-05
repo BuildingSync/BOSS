@@ -8,6 +8,7 @@
 
 require 'rexml/document'
 require 'BOSS/hvac_topology_selector'
+require 'BOSS/baseline_hvac_planner'
 
 RSpec.describe BOSS::HvacTopologySelector do
   dx = lambda do |type, condenser = 'CN-AIR'|
@@ -57,12 +58,12 @@ RSpec.describe BOSS::HvacTopologySelector do
       "</HeatingAndCoolingSystems><Plants>#{plants}</Plants>#{others}"
   end
 
-  def select_from(body, prefix: nil)
+  def select_from(body, prefix: nil, **options)
     ns = prefix ? "xmlns:#{prefix}=\"http://buildingsync.net/schemas/bedes-auc/2019\"" : ''
     xml = "<BuildingSync #{ns}><HVACSystems><HVACSystem ID=\"HVAC-1\">#{body}</HVACSystem></HVACSystems></BuildingSync>"
     xml = xml.gsub(%r{<(/?)([A-Za-z])}, "<\\1#{prefix}:\\2") if prefix
     doc = REXML::Document.new(xml)
-    described_class.new.select(doc.root.elements.to_a.first)
+    described_class.new(**options).select(doc.root.elements.to_a.first)
   end
 
   exact_cases = {
@@ -283,11 +284,21 @@ RSpec.describe BOSS::HvacTopologySelector do
       expect(results.last.status).to eq(:not_mappable)
     end
 
-    it 'reports stand-alone energy recovery ventilation as not mappable without hiding its delivery' do
+    it 'lets a stand-alone energy recovery ventilator own its delivery and reports it as not mappable' do
       results = select_from(with_ventilation.call(other.call(mechanical.call('Energy recovery ventilator'))))
-      expect(results.length).to eq(3)
-      expect(results.first).to have_attributes(status: :match, measure: 'hvac_ptac')
-      expect(results.last).to have_attributes(status: :not_mappable, measure: nil)
+      expect(results.map { |r| [r.status, r.measure] }).to eq([[:match, 'hvac_ptac'], [:not_mappable, nil]])
+      expect(results.last).to have_attributes(record_ids: ['O-1', 'D-V'], blocking: nil)
+      expect(results.last.messages.join).to include('Stand-alone HRV/ERV', 'row 83')
+    end
+
+    ['', 'Integrated with central air distribution'].each do |integration|
+      it "reports an ERV on its own unconditioned air path (Integration '#{integration}') as not mappable, with no ComStock match" do
+        record = other.call(mechanical.call('Energy recovery ventilator'), integration:)
+        record = record.sub('<Integration></Integration>', '')
+        results = select_from(with_ventilation.call(record))
+        expect(results.map { |r| [r.status, r.measure] }).to eq([[:match, 'hvac_ptac'], [:not_mappable, nil]])
+        expect(results.last.messages.join).to include('ventilation-only air path', 'D-V')
+      end
     end
 
     rtu_hp = exact_cases['Packaged Rooftop Heat Pump'][1]
@@ -319,9 +330,52 @@ RSpec.describe BOSS::HvacTopologySelector do
       expect(results.last.messages.join).to match(/Integration inferred/)
     end
 
-    it 'reports missing integration without linked deliveries as missing input' do
+    it 'reports missing integration without linked deliveries as missing links' do
       results = select_from(with_recovery.call(recovery.call(integration: nil, links: [])))
       expect(results.map(&:status)).to eq([:match, :missing_input])
+      expect(results.last.messages).to eq(['Missing LinkedDeliveryIDs.'])
+    end
+
+    it 'reports the broken link, not the missing integration, when both are wrong' do
+      results = select_from(with_recovery.call(recovery.call(integration: nil, links: ['D-X'])))
+      expect(results.last.status).to eq(:conflicting_input)
+      expect(results.last.messages.join).to match(/'D-X' does not resolve/)
+    end
+
+    it 'says why integration cannot be inferred for a zone-equipment link' do
+      results = select_from(with_recovery.call(recovery.call(integration: nil), args: exact_cases['Packaged Terminal Air Conditioner'][1]))
+      expect(results.last.status).to eq(:missing_input)
+      expect(results.last.messages.join).to match(/can't be inferred: Delivery 'D-1' is not central/)
+    end
+
+    it 'keeps explicit local-air recovery not mappable even without links' do
+      results = select_from(with_recovery.call(recovery.call(integration: 'Integrated with local air distribution', links: [])))
+      expect(results.last.status).to eq(:not_mappable)
+    end
+
+    {
+      'Heat recovery ventilator' => 'latent effectiveness to 0',
+      'Energy recovery ventilator' => 'modeled as an HRV (no latent recovery)'
+    }.each do |type, text|
+      it "explains what ComStock and BOSS build for a #{type}" do
+        messages = select_from(with_recovery.call(recovery.call(type:))).last.messages.join(' ')
+        expect(messages).to include(text, 'Where 90.1 requires energy recovery', 'kitchen or dining')
+      end
+    end
+
+    ['FullServiceRestaurant', 'quickservicerestaurant'].each do |building_type|
+      it "reports recovery in a #{building_type} as a non-blocking policy note, since ComStock skips it" do
+        results = select_from(with_recovery.call(recovery.call), building_type:)
+        expect(results.first).to have_attributes(status: :match, measure: 'hvac_packaged_rooftop_heat_pump')
+        expect(results.last).to have_attributes(status: :not_mappable, measure: nil, blocking: false, basis: :policy)
+        expect(results.last.messages.join).to include("excludes building type '#{building_type}'")
+      end
+    end
+
+    it 'keeps the strict row 83 result for a restaurant when approximations are off' do
+      results = select_from(with_recovery.call(recovery.call), building_type: 'FullServiceRestaurant', allow_approximations: false)
+      expect(results.last).to have_attributes(status: :not_mappable, blocking: nil)
+      expect(results.last.messages.join).to include('row 83')
     end
 
     it 'reports local-air recovery as not mappable' do
@@ -344,9 +398,74 @@ RSpec.describe BOSS::HvacTopologySelector do
       expect(results.map(&:status)).to eq([:match, :conflicting_input])
     end
 
-    it 'reports demand control ventilation as conflicting input' do
+    {
+      'DemandControlVentilation true' => ['<DemandControlVentilation>true</DemandControlVentilation>', 'MV/DemandControlVentilation'],
+      'DemandControlVentilation 1' => ['<DemandControlVentilation>1</DemandControlVentilation>', 'MV/DemandControlVentilation'],
+      'CO2 sensor control' => ['<VentilationControlMethods><VentilationControlMethod>CO2 Sensors</VentilationControlMethod>' \
+                               '</VentilationControlMethods>', 'MV/VentilationControlMethods'],
+      'zone control' => ['<VentilationZoneControl>Average flow</VentilationZoneControl>', 'MV/VentilationZoneControl']
+    }.each do |label, (extra, property)|
+      ['Energy recovery ventilator', 'Heat recovery ventilator'].each do |type|
+        it "names #{label} on a #{type} in the policy note instead of blocking" do
+          results = select_from(with_recovery.call(recovery.call(type:, extra:)))
+          expect(results.last).to have_attributes(status: :match, basis: :policy)
+          expect(results.last.messages.join).to include("Not transferred: #{property}")
+        end
+      end
+    end
+
+    it 'reports row 83, not a control-property conflict, for recovery with DCV when approximations are off' do
       dcv = '<DemandControlVentilation>true</DemandControlVentilation>'
-      expect(select_from(with_recovery.call(recovery.call(extra: dcv))).last.status).to eq(:conflicting_input)
+      results = select_from(with_recovery.call(recovery.call(extra: dcv)), allow_approximations: false)
+      expect(results.last.status).to eq(:not_mappable)
+      expect(results.last.messages.join).to include('row 83')
+    end
+
+    it 'keeps a makeup-air source blocking on recovery, with its own reason' do
+      makeup = '<MakeupAirSourceID IDref="O-9"/>'
+      results = select_from(with_recovery.call(recovery.call(extra: makeup)))
+      expect(results.last.status).to eq(:conflicting_input)
+      expect(results.last.messages.join).to include('names another system as the air source')
+      strict = select_from(with_recovery.call(recovery.call(extra: makeup)), allow_approximations: false)
+      expect(strict.last.status).to eq(:not_mappable)
+    end
+
+    economizer_only = '<Delivery ID="E-1"><DeliveryType><ZoneEquipment><FanBased><AirSideEconomizer>' \
+                      '<AirSideEconomizerType>Dry bulb temperature</AirSideEconomizerType></AirSideEconomizer></FanBased>' \
+                      '</ZoneEquipment></DeliveryType><HeatingSourceID IDref="HS-1"/><CoolingSourceID IDref="CS-1"/></Delivery>'
+    with_economizer = -> { system_xml.call(**rtu_hp).sub('</Deliveries>', "#{economizer_only}</Deliveries>") }
+
+    it 'reads an economizer-only delivery as its central delivery controls, with a policy note' do
+      results = select_from(with_economizer.call)
+      expect(results.first).to have_attributes(status: :match, measure: 'hvac_packaged_rooftop_heat_pump')
+      expect(results.last).to have_attributes(status: :missing_input, blocking: false, basis: :policy,
+                                              configuration: 'Economizer-only delivery', record_ids: ['E-1', 'D-1'])
+      expect(results.last.messages.join).to include("read as D-1's controls", 'line 94')
+    end
+
+    it 'blocks an economizer-only delivery when approximations are off, saying how to fix the file' do
+      results = select_from(with_economizer.call, allow_approximations: false)
+      expect(results.last).to have_attributes(status: :missing_input, blocking: nil, record_ids: ['E-1', 'D-1'])
+      expect(results.last.messages.join).to include('Delivery E-1', "Move them into D-1's CentralAirDistribution/FanBased")
+    end
+
+    it 'does not fold an economizer-only delivery whose sources match no central delivery' do
+      body = with_economizer.call.sub('<CoolingSourceID IDref="CS-1"/></Delivery><', '</Delivery><')
+      results = select_from(body)
+      expect(results.find { |r| r.record_ids.first == 'E-1' }).to have_attributes(status: :missing_input, blocking: nil)
+    end
+
+    {
+      'Example_NYC_Energy_Efficiency_Report_Property.xml' => ['Delivery-44966620', 'Delivery-44966600'],
+      'Example_San_Francisco_Audit_Report.xml' => ['Delivery-45005200', 'Delivery-45005180']
+    }.each do |file_name, ids|
+      it "gives the folded economizer delivery in #{file_name} one policy note" do
+        path = File.expand_path("../../files/v2.7.0/#{file_name}", __dir__)
+        doc = REXML::Document.new(File.read(path), ignore_whitespace_nodes: :all)
+        systems = REXML::XPath.first(doc, "//*[local-name()='HVACSystems']")
+        notes = described_class.new.select(systems).select { |r| r.record_ids.first == ids.first }
+        expect(notes.map { |r| [r.status, r.blocking, r.basis, r.record_ids] }).to eq([[:missing_input, false, :policy, ids]])
+      end
     end
 
     it 'reports humidifiers as not mappable' do
@@ -419,6 +538,63 @@ RSpec.describe BOSS::HvacTopologySelector do
       expect(results.last).to have_attributes(status: :integrated, blocking: false, basis: :doc)
       expect(results.last.messages.join).to include('no separate ventilation equipment is modeled')
       expect(results.last.messages.join).not_to include('linked deliveries')
+    end
+
+    # A DOAS or ventilation-only unit plus an HRV/ERV record on the same delivery (an energy-recovery wheel).
+    ['', 'Integrated with central air distribution', 'Stand-alone'].each do |integration|
+      ['Dedicated outdoor air system', 'Supply only'].each do |unit|
+        it "reports an ERV on a #{unit} unit (Integration '#{integration}') as recovery on ventilation equipment, " \
+           'without a shared-link conflict' do
+          erv = "<OtherHVACType>#{mechanical.call('Energy recovery ventilator')}</OtherHVACType>" \
+                "#{integration.empty? ? '' : "<Integration>#{integration}</Integration>"}" \
+                '<LinkedDeliveryIDs><LinkedDeliveryID IDref="D-V"/></LinkedDeliveryIDs>'
+          xml = add_others.call(other.call(mechanical.call(unit)).sub('ID="O-1"', 'ID="O-D"'), ['O-1', erv])
+          results = select_from(with_ventilation.call(xml))
+          expect(results.map(&:status)).to eq([:match, :match, :not_mappable])
+          expect(results.last.messages.join).to include('Recovery on ventilation equipment O-D')
+          doc = REXML::Document.new("<BuildingSync><HVACSystems><HVACSystem ID=\"HVAC-1\">#{with_ventilation.call(xml)}" \
+                                    '</HVACSystem></HVACSystems></BuildingSync>')
+          plan = BOSS::BaselineHvacPlanner.new.plan(doc.root.elements.to_a.first, '90.1-2019')
+          expect(plan.status).to eq(:fallback)
+          expect(plan.messages.length).to eq(1)
+          expect(plan.messages.first).to include('Recovery on ventilation equipment O-D')
+        end
+      end
+    end
+
+    it 'lets an own-path ERV linked through a folded economizer delivery own the host delivery' do
+      economizer = '<Delivery ID="E-V"><DeliveryType><ZoneEquipment><FanBased><AirSideEconomizer>' \
+                   '<AirSideEconomizerType>Dry bulb temperature</AirSideEconomizerType></AirSideEconomizer></FanBased>' \
+                   '</ZoneEquipment></DeliveryType><HeatingSourceID IDref="HS-V"/><CoolingSourceID IDref="CS-V"/></Delivery>'
+      erv = other.call(mechanical.call('Energy recovery ventilator'),
+                       links: '<LinkedDeliveryIDs><LinkedDeliveryID IDref="E-V"/></LinkedDeliveryIDs>').sub('<Integration>Stand-alone</Integration>', '')
+      results = select_from(with_ventilation.call(erv).sub('</Deliveries>', "#{economizer}</Deliveries>"))
+      expect(results.map { |r| r.record_ids.first }).not_to include('D-V')
+      expect(results.last).to have_attributes(status: :not_mappable, record_ids: ['O-1', 'D-V'])
+      expect(results.last.messages.join).to include('ventilation-only air path')
+    end
+
+    [[], ['D-X']].each do |links|
+      it "reports stand-alone recovery as not mappable before checking links #{links.inspect}" do
+        results = select_from(with_recovery.call(recovery.call(integration: 'Stand-alone', links:)))
+        expect(results.last.status).to eq(:not_mappable)
+        expect(results.last.messages.join).to include('Stand-alone HRV/ERV')
+      end
+    end
+
+    {
+      'DOAS with DCV' => ['Dedicated outdoor air system', '<DemandControlVentilation>true</DemandControlVentilation>',
+                          'Guard failed: MV/DemandControlVentilation'],
+      'ventilation only with CO2 control' => ['Supply only', '<VentilationControlMethods><VentilationControlMethod>CO2 Sensors' \
+                                                              '</VentilationControlMethod></VentilationControlMethods>',
+                                              'MV/VentilationControlMethods must be absent']
+    }.each do |label, (type, extra, message)|
+      it "keeps doc rows 60-61 blocking for a stand-alone #{label}" do
+        mv = "<MechanicalVentilation><VentilationType>#{type}</VentilationType>#{extra}</MechanicalVentilation>"
+        results = select_from(with_ventilation.call(other.call(mv)))
+        expect(results.last.status).to eq(:conflicting_input)
+        expect(results.last.messages).to include(message)
+      end
     end
 
     it 'still selects conditioning deliveries linked by integrated outdoor air records, as non-blocking notes' do
