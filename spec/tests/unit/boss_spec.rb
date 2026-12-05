@@ -179,6 +179,29 @@ RSpec.describe BOSS::Boss do
     end
   end
 
+  describe '.write_baseline_osw allow_approximations' do
+    erv_path = File.join(BOSS_SPEC_FILES_DIR, 'v2.7.0', 'Example_ASHRAE_L2_Report_l200_erv.xml')
+
+    { true => ['topology', []], false => ['fallback', [/row 83/]] }.each do |allow, (status, messages)|
+      it "passes allow_approximations: #{allow} through to the planner and the report" do
+        Dir.mktmpdir do |output_dir|
+          described_class.write_baseline_osw(erv_path, output_dir, nil, ASHRAE90_1, allow_approximations: allow)
+          report = JSON.parse(File.read(File.join(output_dir, 'baseline', 'hvac_mapping_report.json')))
+          expect(report).to include('status' => status, 'allow_approximations' => allow)
+          expect(report['messages']).to match(messages.map { |m| a_string_matching(m) })
+        end
+      end
+    end
+
+    it 'maps --no-allow_approximations on the CLI to allow_approximations: false' do
+      require 'boss_cli'
+      expect(described_class).to receive(:write_baseline_osw)
+        .with(erv_path, 'out', nil, ASHRAE90_1, require_l200: false, allow_approximations: false).and_return('out/baseline/in.osw')
+      expect { BOSS::CLI.start(['write_baseline_osw', erv_path, '-o', 'out', '--no-allow_approximations']) }
+        .to output(%r{Baseline OSW written to: out/baseline/in.osw}).to_stdout
+    end
+  end
+
   describe '.build_baseline_osw' do
     before do
       stub_measure_dirs(local: [LOCAL_MEASURES_DIR], external: [external_measure_dir], discovered: [gem_measure_dir])
@@ -189,7 +212,7 @@ RSpec.describe BOSS::Boss do
       expect(described_class.public_methods).to include(:write_baseline_osw, :run_baseline_osw)
       expect(described_class.method(:write_baseline_osw).parameters).to eq [
         [:req, :xml_file_path], [:req, :output_dir], [:req, :epw_file_path], [:req, :standard_to_be_used],
-        [:key, :require_l200]
+        [:key, :require_l200], [:key, :allow_approximations]
       ]
       expect(described_class.method(:run_baseline_osw).arity).to eq 1
     end

@@ -26,16 +26,18 @@ RSpec.describe 'Central furnace with cooling-only PTAC' do
 
   def element(systems, id) = REXML::XPath.first(systems, ".//*[@ID='#{id}']")
 
-  it 'selects one result from standard elements' do
+  it 'selects one match from standard elements, plus a non-blocking note for the untyped ventilation record' do
     results = select(hvac_systems(l200_path))
-    expect(results.length).to eq 1
-    result = results.first
+    expect(results.length).to eq 2
+    result, note = results
     expect(result.status).to eq :match
     expect(result.measure).to eq 'hvac_heating_with_terminal_cooling'
     expect(result.measure_arguments).to eq('heating_source' => 'central_gas_furnace')
     expect(result.record_ids).to include('Delivery-44989380', 'Delivery-44989400', 'HeatingSource-44989520',
-                                         'CoolingSource-44989500', 'OtherHVACSystemType-44989440')
+                                         'CoolingSource-44989500')
     expect(result.messages.join(' ')).to include('CoolingSource-44989500 quantity 4')
+    expect(note).to have_attributes(status: :missing_input, blocking: false, basis: :doc,
+                                    record_ids: ['OtherHVACSystemType-44989440', 'Delivery-44989380', 'Delivery-44989400'])
   end
 
   it 'does not match the original XML, whose sources are shared and DX type is unstated' do
@@ -144,7 +146,11 @@ RSpec.describe 'Central furnace with cooling-only PTAC' do
         expect(typical['arguments']['add_hvac']).to be false
         report = JSON.parse(File.read(File.join(dir, 'baseline', 'hvac_mapping_report.json')))
         expect(report['status']).to eq 'topology'
+        expect(report['allow_approximations']).to be true
         expect(report['hvac_steps']).to eq ['apply_hvac_topology_to_zone_scope', 'apply_standard_hvac_sizing_and_efficiency']
+        expect(report['messages']).to eq []
+        expect(report['notes'].map { |n| [n['level'], n['basis'], n['applied']] }).to eq [['info', nil, true], ['info', 'doc', true]]
+        expect(report['notes'].last['text']).to include('OtherHVACSystemType-44989440', 'no VentilationType')
       end
     end
 

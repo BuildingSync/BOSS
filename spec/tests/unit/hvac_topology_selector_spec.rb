@@ -362,35 +362,188 @@ RSpec.describe BOSS::HvacTopologySelector do
     end
 
     conditioning_link = '<LinkedDeliveryIDs><LinkedDeliveryID IDref="D-1"/></LinkedDeliveryIDs>'
+    notes = ->(results) { results.reject(&:blocking?).map { |r| [r.status, r.basis] } }
 
-    it 'still selects conditioning deliveries linked by VentilationType None' do
+    it 'still selects conditioning deliveries linked by VentilationType None, as a non-blocking note' do
       results = select_from(with_ventilation.call(other.call(mechanical.call('None'), links: conditioning_link)))
       expect(results.map(&:status)).to eq([:match, :missing_input, :no_hvac])
       expect(results.first.measure).to eq('hvac_ptac')
-      expect(results.last.configuration).to eq('No separate ventilation equipment')
+      expect(results.last).to have_attributes(configuration: 'No separate ventilation equipment', blocking: false, basis: :doc)
+      expect(results[1].blocking?).to be true
     end
 
-    it 'still selects conditioning deliveries linked by an untyped ventilation record' do
+    it 'still selects conditioning deliveries linked by an untyped ventilation record, as a non-blocking note' do
       untyped = '<MechanicalVentilation><DemandControlVentilation>false</DemandControlVentilation></MechanicalVentilation>'
       results = select_from(with_ventilation.call(other.call(untyped, links: conditioning_link)))
       expect(results.first).to have_attributes(status: :match, measure: 'hvac_ptac')
-      expect(results.last.status).to eq(:missing_input)
+      expect(results.last).to have_attributes(status: :missing_input, blocking: false, basis: :doc)
+      expect(results.last.messages.join).to include('Not transferred: MV/DemandControlVentilation')
     end
 
-    it 'still selects conditioning deliveries linked by integrated outdoor air records' do
+    it 'reads every MechanicalVentilation child on a None record as an annotation and keeps the conditioning match' do
+      extra = '<MechanicalVentilation><VentilationRate>500</VentilationRate><VentilationType>None</VentilationType>' \
+              '<Capacity>2</Capacity></MechanicalVentilation>'
+      results = select_from(with_ventilation.call(other.call(extra, links: conditioning_link)))
+      expect(results.first).to have_attributes(status: :match, measure: 'hvac_ptac')
+      expect(notes.call(results)).to eq([[:no_hvac, :doc]])
+      expect(results.last.messages.join).to include('MV/VentilationRate', 'MV/Capacity')
+    end
+
+    # Appends copies of the first OtherHVACSystem, each with the given ID and inner XML.
+    add_others = lambda do |xml, *extra|
+      extra.reduce(xml) { |acc, (id, body)| acc.sub('</OtherHVACSystems>', "<OtherHVACSystem ID=\"#{id}\">#{body}</OtherHVACSystem></OtherHVACSystems>") }
+    end
+
+    it 'gives several row 89 records on one conditioned delivery one note each, without a shared-link conflict' do
+      untyped = '<MechanicalVentilation><VentilationRate>500</VentilationRate></MechanicalVentilation>'
+      xml = add_others.call(other.call(mechanical.call('None'), links: conditioning_link),
+                            ['O-2', "<OtherHVACType>#{untyped}</OtherHVACType><Integration>Stand-alone</Integration>#{conditioning_link}"])
+      results = select_from(with_ventilation.call(xml))
+      expect(results.first).to have_attributes(status: :match, measure: 'hvac_ptac')
+      expect(notes.call(results)).to eq([[:no_hvac, :doc], [:missing_input, :doc]])
+    end
+
+    it 'blocks VentilationType None on a ventilation delivery another record owns (doc row 89 needs a conditioned delivery)' do
+      xml = add_others.call(other.call(mechanical.call('Dedicated outdoor air system')),
+                            ['O-2', "<OtherHVACType>#{mechanical.call('None')}</OtherHVACType><Integration>Stand-alone</Integration>" \
+                                    '<LinkedDeliveryIDs><LinkedDeliveryID IDref="D-V"/></LinkedDeliveryIDs>'])
+      results = select_from(with_ventilation.call(xml))
+      expect(results.map { |r| [r.status, r.measure] }).to eq([[:match, 'hvac_ptac'], [:match, 'hvac_doas'], [:conflicting_input, nil]])
+      expect(results.last.blocking?).to be true
+      expect(results.last.messages.join).to include('only unconditioned ventilation deliveries (D-V)', 'row 89')
+    end
+
+    it 'words an unlinked integrated note without naming linked deliveries' do
+      results = select_from(with_ventilation.call(other.call(mechanical.call('Supply only'), links: '',
+                                                                                             integration: 'Integrated with central air distribution')))
+      expect(results.last).to have_attributes(status: :integrated, blocking: false, basis: :doc)
+      expect(results.last.messages.join).to include('no separate ventilation equipment is modeled')
+      expect(results.last.messages.join).not_to include('linked deliveries')
+    end
+
+    it 'still selects conditioning deliveries linked by integrated outdoor air records, as non-blocking notes' do
       integrated = other.call(mechanical.call('Supply only'), links: conditioning_link,
                                                               integration: 'Integrated with central air distribution')
       second = integrated[%r{<OtherHVACSystem .*</OtherHVACSystem>}].sub('O-1', 'O-2')
       results = select_from(with_ventilation.call(integrated.sub('</OtherHVACSystems>', "#{second}</OtherHVACSystems>")))
       expect(results.map(&:status)).to eq([:match, :missing_input, :integrated, :integrated])
       expect(results.first.measure).to eq('hvac_ptac')
+      expect(notes.call(results)).to eq([[:integrated, :doc], [:integrated, :doc]])
     end
 
-    it 'lets VentilationType None own explicitly unconditioned deliveries' do
+    it 'treats an untyped integrated record as integrated outdoor air, not missing input' do
+      untyped = '<MechanicalVentilation><DemandControlVentilation>true</DemandControlVentilation></MechanicalVentilation>'
+      results = select_from(with_ventilation.call(other.call(untyped, links: conditioning_link,
+                                                                      integration: 'Integrated with local air distribution')))
+      expect(results.last).to have_attributes(status: :integrated, blocking: false, basis: :doc)
+    end
+
+    it 'blocks an integrated record whose link does not resolve' do
+      broken = '<LinkedDeliveryIDs><LinkedDeliveryID IDref="Nope"/></LinkedDeliveryIDs>'
+      record = other.call(mechanical.call('Supply only'), links: broken, integration: 'Integrated with central air distribution')
+      results = select_from(with_ventilation.call(record))
+      expect(results.last).to have_attributes(status: :conflicting_input, blocking: nil)
+      expect(results.last.messages.join).to include("'Nope' does not resolve")
+    end
+
+    it 'blocks an integrated DOAS' do
+      record = other.call(mechanical.call('Dedicated outdoor air system'), links: conditioning_link,
+                                                                           integration: 'Integrated with central air distribution')
+      results = select_from(with_ventilation.call(record))
+      expect(results.last).to have_attributes(status: :conflicting_input, blocking: nil)
+      expect(results.last.messages.join).to include('row 88')
+    end
+
+    it 'keeps an integrated ERV on the recovery rules instead of an integrated-outdoor-air note' do
+      record = other.call(mechanical.call('Energy recovery ventilator'), links: conditioning_link,
+                                                                         integration: 'Integrated with local air distribution')
+      results = select_from(with_ventilation.call(record))
+      expect(results.last).to have_attributes(status: :not_mappable, configuration: 'Exhaust air heat / energy recovery')
+      expect(results.last.blocking?).to be true
+    end
+
+    it 'lets VentilationType None own explicitly unconditioned deliveries and blocks with a real message' do
       body = with_ventilation.call(other.call(mechanical.call('None'))).sub("<DeliveryType>#{single_zone_cav}</DeliveryType>", '')
       results = select_from(body)
       expect(results.map(&:status)).to eq([:match, :no_hvac])
-      expect(results.last.configuration).to eq('Explicitly no HVAC')
+      expect(results.last).to have_attributes(configuration: 'Explicitly no HVAC', blocking: nil)
+      expect(results.last.messages.join).to include('D-V', 'would condition them')
+    end
+
+    it 'blocks an untyped record on explicitly unconditioned deliveries' do
+      untyped = '<MechanicalVentilation><DemandControlVentilation>false</DemandControlVentilation></MechanicalVentilation>'
+      body = with_ventilation.call(other.call(untyped)).sub("<DeliveryType>#{single_zone_cav}</DeliveryType>", '')
+      results = select_from(body)
+      expect(results.last).to have_attributes(status: :missing_input, blocking: nil)
+      expect(results.last.messages.join).to include('row 87')
+    end
+
+    it 'blocks a None record linking both explicitly unconditioned and conditioned deliveries' do
+      both = '<LinkedDeliveryIDs><LinkedDeliveryID IDref="D-1"/><LinkedDeliveryID IDref="D-V"/></LinkedDeliveryIDs>'
+      body = with_ventilation.call(other.call(mechanical.call('None'), links: both)).sub("<DeliveryType>#{single_zone_cav}</DeliveryType>", '')
+      results = select_from(body)
+      expect(results.first).to have_attributes(status: :match, measure: 'hvac_ptac')
+      expect(results.last).to have_attributes(status: :missing_input, blocking: nil)
+      expect(results.last.messages.join).to include('both explicitly unconditioned')
+    end
+
+    it 'reads VentilationType Unknown as untyped by policy, and blocks it when approximations are off' do
+      body = with_ventilation.call(other.call(mechanical.call('Unknown'), links: conditioning_link))
+      expect(select_from(body).last).to have_attributes(status: :missing_input, blocking: false, basis: :policy)
+      doc = REXML::Document.new("<BuildingSync><HVACSystems><HVACSystem ID=\"HVAC-1\">#{body}</HVACSystem></HVACSystems></BuildingSync>")
+      strict = described_class.new(allow_approximations: false).select(doc.root.elements.to_a.first)
+      expect(strict.first).to have_attributes(status: :match, measure: 'hvac_ptac')
+      expect(strict.last).to have_attributes(status: :missing_input, blocking: nil, basis: nil)
+    end
+
+    it 'keeps VentilationType Other blocking' do
+      results = select_from(with_ventilation.call(other.call(mechanical.call('Other'), links: conditioning_link)))
+      expect(results.last).to have_attributes(status: :missing_input, blocking: nil)
+    end
+
+    it 'keeps spot exhaust and humidifiers blocking' do
+      spot = select_from(with_ventilation.call(other.call('<SpotExhaust/>')))
+      humidifier = select_from(with_ventilation.call(other.call('<Humidifier/>', links: '')))
+      expect([spot.last, humidifier.last].map { |r| [r.status, r.blocking?] }).to eq([[:not_mappable, true], [:not_mappable, true]])
+    end
+
+    it 'marks ComStock recovery as a policy match, and not mappable when approximations are off' do
+      body = with_recovery.call(recovery.call)
+      expect(select_from(body).last).to have_attributes(status: :match, basis: :policy)
+      expect(select_from(body).last.messages.join).to include('row 83')
+      doc = REXML::Document.new("<BuildingSync><HVACSystems><HVACSystem ID=\"HVAC-1\">#{body}</HVACSystem></HVACSystems></BuildingSync>")
+      strict = described_class.new(allow_approximations: false).select(doc.root.elements.to_a.first)
+      expect(strict.map(&:status)).to eq([:match, :not_mappable])
+      expect(strict.last.blocking?).to be true
+    end
+  end
+
+  describe 'result invariants' do
+    selector = described_class.new
+    build = lambda do |status, **options|
+      selector.send(:_result, status, 'HVAC-1', ['X-1'], [], nil, options.delete(:messages) || ['why'], **options)
+    end
+
+    it 'rejects a match without a measure, or a non-blocking match' do
+      expect { build.call(:match) }.to raise_error(ArgumentError, /must name a measure/)
+      expect { build.call(:match, measure: 'hvac_ptac', blocking: false, basis: :doc) }.to raise_error(ArgumentError, /non-blocking/)
+    end
+
+    it 'rejects a non-blocking result without a basis, or a basis without a message' do
+      expect { build.call(:integrated, blocking: false) }.to raise_error(ArgumentError, /needs a basis/)
+      expect { build.call(:integrated, blocking: false, basis: :doc, messages: []) }.to raise_error(ArgumentError, /needs a message/)
+    end
+
+    it 'rejects an approximation that is not a match, and unknown values' do
+      expect { build.call(:not_mappable, blocking: false, basis: :approximation) }.to raise_error(ArgumentError, /Only a match/)
+      expect { build.call(:maybe) }.to raise_error(ArgumentError, /Unknown status/)
+      expect { build.call(:integrated, blocking: false, basis: :guess) }.to raise_error(ArgumentError, /Unknown basis/)
+      expect { build.call(:integrated, blocking: true) }.to raise_error(ArgumentError, /nil or false/)
+    end
+
+    it 'gives every exact match row the checks the selector calls' do
+      rows = described_class::DELIVERY_RULES.select { |rule| rule[:status] == :match }
+      expect(rows.reject { |rule| rule.key?(:absent) && rule.key?(:guards) }).to be_empty
     end
   end
 end

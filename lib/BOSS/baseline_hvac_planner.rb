@@ -30,12 +30,37 @@ module BOSS
     RECOVERY_HOST_MEASURES = ['hvac_packaged_rooftop_ac', 'hvac_packaged_rooftop_heat_pump', 'hvac_warm_air_furnace',
                               'hvac_packaged_rooftop_vav_hw_reheat', 'hvac_vav_hw_reheat'].freeze
 
-    Plan = Struct.new(:status, :steps, :messages, keyword_init: true) do
+    WARN_BASES = [:policy, :approximation].freeze
+
+    # messages are the fallback reasons (empty on a topology plan). notes are the selector results
+    # worth reporting on either path: non-blocking records, and matches that carry a basis or a message.
+    Plan = Struct.new(:status, :steps, :messages, :notes, keyword_init: true) do
+      def initialize(notes: [], **members)
+        super(notes:, **members)
+      end
+
       def topology? = status == :topology
+
+      # Notes deduplicated by configuration, status, basis and text, listing every record ID.
+      # A match on a fallback plan built nothing, so it is marked as not applied.
+      # @return [Array<Hash>] { level: :info | :warn, basis:, applied:, text: }
+      def note_entries
+        notes.group_by { |n| [n.configuration || n.hvac_system_id, n.status, n.basis, n.messages] }.map do |(label, status, basis, messages), members|
+          applied = members.first.status != :match || topology?
+          kind = [status, basis].compact.join(', ')
+          ids = members.flat_map(&:record_ids).uniq
+          text = "#{label} (#{kind}; #{ids.join(', ')}): #{messages.join(' ')}"
+          text += ' (not applied)' unless applied
+          { level: WARN_BASES.include?(basis) ? :warn : :info, basis:, applied:, text: }
+        end
+      end
     end
 
-    def initialize(selector: HvacTopologySelector.new, binder: HvacTargetBinder.new)
-      @selector = selector
+    # @param selector [HvacTopologySelector, nil] defaults to one built with allow_approximations
+    # @param allow_approximations [Boolean] whether records BOSS accepts by policy or as an
+    #   approximation are allowed; when false they keep the mapping doc's blocking status
+    def initialize(selector: nil, binder: HvacTargetBinder.new, allow_approximations: true)
+      @selector = selector || HvacTopologySelector.new(allow_approximations:)
       @binder = binder
     end
 
@@ -59,15 +84,21 @@ module BOSS
       end
       return fallback(['No HVACSystem records.']) if results.empty?
 
-      unmatched = results.reject { |result| result.status == :match }
-      return fallback(unmatched.map { |result| describe(result, result.status, result.messages) }) if !unmatched.empty?
+      # Notes are collected before merge, which keeps only the first member of a group.
+      notes = results.select { |result| !result.blocking? || (result.status == :match && (result.basis || !result.messages.empty?)) }
+      matches = results.select { |result| result.status == :match }
+      blocking = results.select { |result| result.status != :match && result.blocking? }
+      return fallback(blocking.map { |result| describe(result, result.status, result.messages) }, notes) if !blocking.empty?
 
-      recovery, results = results.partition { |result| result.measure == RECOVERY_MEASURE }
+      recovery, results = matches.partition { |result| result.measure == RECOVERY_MEASURE }
       groups = results.group_by { |result| [result.measure, result.measure_arguments || {}] }.values
                       .map { |members| merge(members, hvac_systems) }
       ventilation, conditioning = groups.partition { |result| VENTILATION_MEASURES.include?(result.measure) }
       problems = []
-      if conditioning.length != 1
+      if conditioning.empty?
+        only_notes = ventilation.empty? && recovery.empty?
+        problems << "Expected one conditioning configuration, found 0#{'; the HVAC records carry only notes' if only_notes}."
+      elsif conditioning.length > 1
         problems << "Expected one conditioning configuration, found #{conditioning.length}; " \
                     'zone-level binding is not supported.'
       end
@@ -77,19 +108,21 @@ module BOSS
                     "#{conditioning.first.configuration} air loops."
       end
       problems += recovery_problems(recovery, results, conditioning, ventilation, hvac_systems) if !recovery.empty?
-      return fallback(problems) if !problems.empty?
+      return fallback(problems, notes) if !problems.empty?
 
       bindings = conditioning.map { |result| [result, @binder.bind(result, operation:, standards_template:)] } +
                  ventilation.map { |result| [result, @binder.bind(result, operation: 'create', standards_template:)] }
       unbound = bindings.reject { |_, binding| binding.status == :bound }
-      return fallback(unbound.map { |result, binding| describe(result, binding.status, binding.messages) }) if !unbound.empty?
+      if !unbound.empty?
+        return fallback(unbound.map { |result, binding| describe(result, binding.status, binding.messages) }, notes)
+      end
 
       sizing_step = { measure_dir_name: SIZING_MEASURE, arguments: { standards_template: } }
       steps = bindings.map { |_, binding| binding.step } + [sizing_step]
       steps << { measure_dir_name: RECOVERY_MEASURE, arguments: {} } if !recovery.empty?
       # ComStock picks HRV or ERV by climate zone; an audited ERV gets ComStock's ERV values.
       steps << ERV_STEP if recovery.any? { |r| r.measure_arguments['ventilation_type'] == ERV_TYPE }
-      Plan.new(status: :topology, steps:, messages: (results + recovery).flat_map(&:messages).uniq)
+      Plan.new(status: :topology, steps:, messages: [], notes:)
     end
 
     # @return [Array<String>] HVACSystem IDs that measures name as alternatives or modified systems
@@ -185,8 +218,8 @@ module BOSS
       merged
     end
 
-    def fallback(messages)
-      Plan.new(status: :fallback, steps: [], messages:)
+    def fallback(messages, notes = [])
+      Plan.new(status: :fallback, steps: [], messages:, notes:)
     end
 
     def describe(result, status, messages)
