@@ -24,11 +24,24 @@ module BOSS
     VENTILATION_MEASURES = HvacTopologySelector::VENTILATION_MEASURES.values.map(&:last).freeze
     ZONE_EQUIPMENT_MEASURES = ['hvac_ptac', 'hvac_pthp', 'hvac_four_pipe_fan_coil', 'hvac_vrf'].freeze
     RECOVERY_MEASURE = HvacTopologySelector::RECOVERY_MEASURE
-    ERV_TYPE = 'Energy recovery ventilator'
-    ERV_STEP = { measure_dir_name: 'modify_existing_heat_recovery',
-                 arguments: { target_heat_exchanger_names: '*', effectiveness_metric: 'comstock_erv' } }.freeze
+    HRV_TYPE = 'Heat recovery ventilator'
+    # An audited HRV has no latent recovery. Latent 0 is the only modify_existing_heat_recovery
+    # setting that stays physical on ComStock and 90.1 exchangers: the measure leaves the 75%-flow
+    # normalization table inconsistent, and 0 times any table value is 0. For the same reason there is
+    # no ERV step: comstock_erv gives part-flow effectiveness above 1, so an audited ERV keeps
+    # ComStock's climate-zone HRV/ERV choice until the gem measure rebuilds the table.
+    HRV_STEP = { measure_dir_name: 'modify_existing_heat_recovery',
+                 arguments: { target_heat_exchanger_names: '*', effectiveness_metric: 'latent_effectiveness',
+                              effectiveness: 0.0 } }.freeze
     RECOVERY_HOST_MEASURES = ['hvac_packaged_rooftop_ac', 'hvac_packaged_rooftop_heat_pump', 'hvac_warm_air_furnace',
                               'hvac_packaged_rooftop_vav_hw_reheat', 'hvac_vav_hw_reheat'].freeze
+    # These hosts build one air loop per zone. ComStock skips loops that serve only Kitchen or Dining
+    # zones (comstock measure.rb:91-98), so those zones get no recovery. The VAV and PVAV hosts build
+    # one loop for all zones, so ComStock covers them.
+    PER_ZONE_RECOVERY_HOSTS = ['hvac_packaged_rooftop_ac', 'hvac_packaged_rooftop_heat_pump', 'hvac_warm_air_furnace'].freeze
+    # Standards building types with Kitchen or Dining space types in every 90.1 template; the
+    # restaurant types are excluded from ComStock recovery altogether (selector).
+    KITCHEN_DINING_BUILDING_TYPES = ['PrimarySchool', 'SecondarySchool', 'Hospital', 'LargeHotel', 'SuperMarket'].freeze
 
     WARN_BASES = [:policy, :approximation].freeze
 
@@ -56,11 +69,13 @@ module BOSS
       end
     end
 
-    # @param selector [HvacTopologySelector, nil] defaults to one built with allow_approximations
+    # @param selector [HvacTopologySelector, nil] defaults to one built with allow_approximations and building_type
     # @param allow_approximations [Boolean] whether records BOSS accepts by policy or as an
     #   approximation are allowed; when false they keep the mapping doc's blocking status
-    def initialize(selector: nil, binder: HvacTargetBinder.new, allow_approximations: true)
-      @selector = selector || HvacTopologySelector.new(allow_approximations:)
+    # @param building_type [String, nil] the standards building type BOSS passes to create_typical
+    def initialize(selector: nil, binder: HvacTargetBinder.new, allow_approximations: true, building_type: nil)
+      @building_type = building_type.is_a?(String) ? building_type : nil
+      @selector = selector || HvacTopologySelector.new(allow_approximations:, building_type: @building_type)
       @binder = binder
     end
 
@@ -119,10 +134,14 @@ module BOSS
 
       sizing_step = { measure_dir_name: SIZING_MEASURE, arguments: { standards_template: } }
       steps = bindings.map { |_, binding| binding.step } + [sizing_step]
+      # ComStock's guard always triggers its own sizing run here, because nothing in this chain
+      # hard-sets ControllerOutdoorAir max OA. That run comes after the sizing step and before ComStock
+      # adds recovery, so from then on the model's attached sizing results are ComStock's.
       steps << { measure_dir_name: RECOVERY_MEASURE, arguments: {} } if !recovery.empty?
-      # ComStock picks HRV or ERV by climate zone; an audited ERV gets ComStock's ERV values.
-      steps << ERV_STEP if recovery.any? { |r| r.measure_arguments['ventilation_type'] == ERV_TYPE }
-      Plan.new(status: :topology, steps:, messages: [], notes:)
+      # recovery_problems guarantees every air loop is an audited-recovery host loop, so HRV_STEP's
+      # '*' retunes the 90.1 code exchangers on those loops too, on purpose.
+      steps << HRV_STEP if recovery.any? { |r| r.measure_arguments['ventilation_type'] == HRV_TYPE }
+      Plan.new(status: :topology, steps:, messages: [], notes: kitchen_dining_notes(notes, recovery, conditioning.first))
     end
 
     # @return [Array<String>] HVACSystem IDs that measures name as alternatives or modified systems
@@ -209,6 +228,20 @@ module BOSS
         problems << "Recovery ventilation does not serve deliveries #{uncovered.map(&:last).join(', ')}."
       end
       problems
+    end
+
+    # With one packaged unit per zone in a building type that has Kitchen or Dining zones, say that
+    # those zones get no recovery. The recovery notes are replaced with copies; nothing is mutated.
+    def kitchen_dining_notes(notes, recovery, host)
+      return notes if recovery.empty? || !KITCHEN_DINING_BUILDING_TYPES.include?(@building_type) ||
+                      !PER_ZONE_RECOVERY_HOSTS.include?(host.measure)
+
+      sentence = "With one packaged unit per zone, the #{@building_type} kitchen and dining zones have no audited recovery."
+      notes.map do |note|
+        next note unless recovery.include?(note)
+
+        note.dup.tap { |copy| copy.messages = note.messages + [sentence] }
+      end
     end
 
     def merge(members, hvac_systems)

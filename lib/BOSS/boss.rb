@@ -87,9 +87,20 @@ module BOSS
 
     def plan_baseline_hvac(bsync_reader, allow_approximations: true)
       hvac_systems = bsync_reader.get_hvac_systems_xml
-      BaselineHvacPlanner.new(allow_approximations:)
+      BaselineHvacPlanner.new(allow_approximations:, building_type: baseline_building_type(bsync_reader))
                          .plan(hvac_systems, bsync_reader.get_standard_template,
                                exclude_system_ids: BaselineHvacPlanner.proposed_system_ids(hvac_systems))
+    end
+
+    # The standards building type create_typical gets as bldg_type_a, or nil when the file doesn't
+    # determine one (the reader returns its candidate list when no size band fits, and raises when
+    # there is no OccupancyClassification). Planning stays total; create_bar reports the problem later.
+    def baseline_building_type(bsync_reader)
+      building_type = bsync_reader.get_building_type_and_bar_division_method&.first
+      building_type.is_a?(String) ? building_type : nil
+    rescue StandardError => e
+      BOSS.BOSS_logger.debug("BOSS.Boss: no building type for HVAC planning: #{e.message}")
+      nil
     end
 
     # Returns a new, unsaved baseline OSW hash for the given reader.

@@ -13,7 +13,8 @@ module BOSS
   # the predicates in buildingsync-measures-gem docs/HVAC_MAPPING_AND_MIGRATION.md.
   #
   # Every conditioning Delivery and every OtherHVACSystem yields exactly one Result, so no
-  # constituent is dropped. Model zone resolution, call grouping, and quantity-vs-zone-count
+  # constituent is dropped. An economizer-only delivery folded into its central delivery
+  # yields its own note Result. Model zone resolution, call grouping, and quantity-vs-zone-count
   # guards need the model crosswalk and are left to later steps; results carry the
   # LinkedPremises references and a group_key for that work.
   class HvacTopologySelector
@@ -507,6 +508,12 @@ module BOSS
     RECOVERY_CONFIGURATION = 'Exhaust air heat / energy recovery'
     RECOVERY_MEASURE = 'upgrade_hvac_exhaust_air_energy_or_heat_recovery'
     RECOVERY_INTEGRATION = 'Integrated with central air distribution'
+    STAND_ALONE = 'Stand-alone'
+    # ComStock's recovery measure is not applicable to these standards building types
+    # (comstock upgrade_hvac_exhaust_air_energy_or_heat_recovery measure.rb:80-89). It compares them
+    # with the model's standardsBuildingType, which create_typical sets from bldg_type_a, the only
+    # building type BOSS sets, so the check is exact at plan time.
+    COMSTOCK_RECOVERY_EXCLUDED_BUILDING_TYPES = ['QuickServiceRestaurant', 'FullServiceRestaurant', 'RFF', 'RSD'].freeze
 
     OTHER_EQUIPMENT_NOT_MAPPABLE = {
       'SpotExhaust' => 'Exhaust-only / spot exhaust',
@@ -538,8 +545,10 @@ module BOSS
 
     # @param allow_approximations [Boolean] when false, records BOSS accepts by policy or as an
     #   approximation keep the mapping doc's blocking status (:not_mappable, :missing_input, :mapping_gap)
-    def initialize(allow_approximations: true)
+    # @param building_type [String, nil] the standards building type BOSS passes to create_typical
+    def initialize(allow_approximations: true, building_type: nil)
       @allow_approximations = allow_approximations
+      @building_type = building_type.is_a?(String) ? building_type : nil
     end
 
     # @param hvac_systems [REXML::Element] an HVACSystems element (or any parent of HVACSystem elements)
@@ -570,22 +579,53 @@ module BOSS
         return [_result(:conflicting_input, sys_id, [sys_id], [], nil, ["Duplicate IDs: #{duplicates.join(', ')}"])]
       end
 
+      # Recovery records that own their deliveries stay out of ventilation_links, so a DOAS or
+      # ventilation-only unit linked to the same delivery is not a shared-link conflict; recovery
+      # overlaps are caught in _select_recovery.
+      # Recovery links name the delivery after economizer folding, as _select_recovery reads them.
+      folded = _economizer_folds(deliveries)
       ventilation_links = Hash.new { |h, k| h[k] = [] }
+      recovery_owned = []
       others.each do |other|
-        next unless _consumes_deliveries?(sys, other, index)
-
-        Context.nodes(other, 'LinkedDeliveryIDs/LinkedDeliveryID').each do |link|
-          ventilation_links[link.attributes['IDref']] << other.attributes['ID']
+        links = Context.nodes(other, 'LinkedDeliveryIDs/LinkedDeliveryID').map { |link| link.attributes['IDref'] }
+        if _recovery?(sys, other, index)
+          # A folded delivery has its host's sources, so _recovery_own_path? can read the raw links.
+          recovery_owned += links.map { |id| folded.fetch(id, id) } if _recovery_owns_deliveries?(sys, other, index)
+        elsif _consumes_deliveries?(sys, other, index)
+          links.each { |id| ventilation_links[id] << other.attributes['ID'] }
         end
       end
 
-      folded = _economizer_folds(deliveries)
-      open = deliveries.reject { |d| ventilation_links.key?(d.attributes['ID']) || folded.key?(d.attributes['ID']) }
+      open = deliveries.reject do |d|
+        id = d.attributes['ID']
+        ventilation_links.key?(id) || recovery_owned.include?(id) || folded.key?(id)
+      end
       pair, paired_ids = _heating_with_terminal_cooling(sys, open, index)
       paired_ids ||= []
       results = open.reject { |d| paired_ids.include?(d.attributes['ID']) }
                     .map { |delivery| _select_delivery(sys, delivery, index) }
-      [pair].compact + results + others.map { |other| _select_other(sys, other, index, ventilation_links, folded) }
+      fold_notes = folded.map { |delivery_id, host_id| _economizer_note(sys, index[:delivery][delivery_id], host_id) }
+      [pair].compact + results + fold_notes + others.map { |other| _select_other(sys, other, index, ventilation_links, folded) }
+    end
+
+    # The mapping doc rejects extra delivery mechanisms (line 94); reading an economizer-only
+    # delivery as its central delivery's controls is BOSS policy, so it blocks without approximations.
+    def _economizer_note(sys, delivery, host_id)
+      delivery_id = delivery.attributes['ID']
+      message = if @allow_approximations
+                  "Delivery #{delivery_id} has only air-side economizer and reset controls, and the same heating and " \
+                    "cooling sources as central delivery #{host_id}, so it is read as #{host_id}'s controls, not separate " \
+                    'equipment. This is BOSS policy; the mapping doc rejects extra delivery mechanisms (line 94). ' \
+                    "Economizer settings in the file are not transferred; the baseline economizer follows the standards template's rules."
+                else
+                  "Delivery #{delivery_id} has only air-side economizer and reset controls and no equipment of its own; " \
+                    "the mapping doc rejects extra delivery mechanisms. Move them into #{host_id}'s " \
+                    'CentralAirDistribution/FanBased (after ReheatSource), or allow approximations to read them as ' \
+                    "#{host_id}'s controls."
+                end
+      _result(:missing_input, sys.attributes['ID'], [delivery_id, host_id], _premises(delivery, sys), nil, [message],
+              configuration: 'Economizer-only delivery', blocking: @allow_approximations ? false : nil,
+              basis: @allow_approximations ? :policy : nil)
     end
 
     # The heating_with_terminal_cooling variant of a heating-only delivery, or nil.
@@ -732,36 +772,35 @@ module BOSS
 
     # Recovery is modeled on the linked deliveries' existing air loops, so the linked
     # deliveries must be central air and stay selected as conditioning deliveries.
-    def _select_recovery(sys, other, index, linked_ids, premises, folded)
+    # Order: explicit unsupported Integration (Stand-alone included), link checks, recovery on
+    # ventilation equipment or its own air path, Integration inference, central-air checks, the
+    # approximation gate, the building-type check, then property checks.
+    def _select_recovery(sys, other, index, linked_ids, premises, folded, ventilation_links)
       sys_id = sys.attributes['ID']
       linked_ids = linked_ids.map { |id| folded.fetch(id, id) }.uniq
       ids = [other.attributes['ID']] + linked_ids
-      messages = []
+      fail_with = lambda do |status, messages|
+        _result(status, sys_id, ids, premises, nil, messages, configuration: RECOVERY_CONFIGURATION)
+      end
       integration = Context.texts(other, 'Integration')
-      if integration.empty?
-        central = !linked_ids.empty? && linked_ids.all? do |id|
-          delivery = index[:delivery][id]
-          delivery && !Context.nodes(delivery, 'DeliveryType/CentralAirDistribution').empty?
-        end
-        unless central
-          return _result(:missing_input, sys_id, ids, premises, nil,
-                         ['Recovery ventilation requires Integration to identify the air system it serves.'],
-                         configuration: RECOVERY_CONFIGURATION)
-        end
+      hosts = linked_ids.flat_map { |id| ventilation_links.fetch(id, []) }.uniq.select do |other_id|
+        VENTILATION_MEASURES.key?(Context.texts(index[:other][other_id], 'OtherHVACType/MechanicalVentilation/VentilationType').first)
+      end
+      host_failure = ["Recovery on ventilation equipment #{hosts.join(', ')}: no measure adds HRV/ERV " \
+                      'to a DOAS or ventilation-only unit (mapping doc row 83).']
+      # Explicit unsupported Integration comes first: no link fix can make it mappable. A stand-alone
+      # HRV/ERV on a DOAS or ventilation-only unit's delivery gets the more specific reason.
+      if integration == [STAND_ALONE]
+        return fail_with.call(:not_mappable, host_failure) unless hosts.empty?
 
-        integration = [RECOVERY_INTEGRATION]
-        messages << "Integration inferred as '#{RECOVERY_INTEGRATION}' because every linked delivery is central air."
+        return fail_with.call(:not_mappable, ['Stand-alone HRV/ERV: no measure creates one (mapping doc row 83); BOSS models ' \
+                                              "recovery only when it is '#{RECOVERY_INTEGRATION}'."])
       end
-      if integration != [RECOVERY_INTEGRATION]
-        return _result(:not_mappable, sys_id, ids, premises, nil,
-                       ["Recovery with Integration '#{integration.join(', ')}' is not supported; " \
-                        "only '#{RECOVERY_INTEGRATION}'."],
-                       configuration: RECOVERY_CONFIGURATION)
+      if !integration.empty? && integration != [RECOVERY_INTEGRATION]
+        return fail_with.call(:not_mappable, ["Recovery with Integration '#{integration.join(', ')}' is not supported; " \
+                                              "only '#{RECOVERY_INTEGRATION}'."])
       end
-      if linked_ids.empty?
-        return _result(:missing_input, sys_id, ids, premises, nil, ['Missing LinkedDeliveryIDs.'],
-                       configuration: RECOVERY_CONFIGURATION)
-      end
+      return fail_with.call(:missing_input, ['Missing LinkedDeliveryIDs.']) if linked_ids.empty?
 
       recovery_links = Context.nodes(sys, 'OtherHVACSystems/OtherHVACSystem')
                               .select { |o| _recovery?(sys, o, index) }
@@ -773,35 +812,106 @@ module BOSS
                             .map { |id| "LinkedDeliveryID '#{id}' does not resolve to a Delivery" }
       conflicts += linked_ids.select { |id| recovery_links.count(id) > 1 }.uniq
                              .map { |id| "Delivery '#{id}' is linked more than once by recovery records" }
-      return _result(:conflicting_input, sys_id, ids, premises, nil, conflicts, configuration: RECOVERY_CONFIGURATION) unless conflicts.empty?
+      return fail_with.call(:conflicting_input, conflicts) unless conflicts.empty?
 
-      contexts = linked_ids.map { |id| Context.new(sys, index[:delivery][id], index) }
-      x_probe = Context.new(sys, other, index)
-      mv = x_probe.mv(other)
-      failures = contexts.reject { |x| x.exists(x.d, 'DeliveryType/CentralAirDistribution') }
-                         .map { |x| "Delivery '#{x.d.attributes['ID']}' must be central air distribution" }
-      failures += ['MakeupAirSourceID', 'VentilationControlMethods', 'VentilationZoneControl']
-                  .select { |p| x_probe.exists(mv, p) }.map { |p| "MV/#{p} must be absent" }
-      failures << 'Guard failed: MV/DemandControlVentilation' unless x_probe.guard(mv, 'DemandControlVentilation', ['false', '0'])
-      failures << 'Guard failed: O/PrimaryFuel' unless x_probe.guard(other, 'PrimaryFuel', ELECTRIC)
-      return _result(:conflicting_input, sys_id, ids, premises, nil, failures, configuration: RECOVERY_CONFIGURATION) unless failures.empty?
+      return fail_with.call(:not_mappable, host_failure) unless hosts.empty?
 
-      # Doc row 83 calls recovery not mappeable in buildingsync-measures-gem; BOSS models it with
-      # ComStock's upgrade measure by policy.
-      unless @allow_approximations
-        return _result(:not_mappable, sys_id, ids, premises, nil,
-                       ["#{RECOVERY_CONFIGURATION}: no buildingsync-measures-gem measure (mapping doc row 83); " \
-                        'BOSS models it with ComStock only when approximations are allowed.'],
-                       configuration: RECOVERY_CONFIGURATION)
+      if _recovery_own_path?(sys, other, index)
+        return fail_with.call(:not_mappable, ["Recovery on a ventilation-only air path: linked deliveries #{linked_ids.join(', ')} " \
+                                              'have NoHeating and NoCooling. No measure creates a separate HRV/ERV (mapping doc ' \
+                                              'row 83); BOSS models recovery only on a conditioning air loop.'])
       end
 
+      contexts = linked_ids.map { |id| Context.new(sys, index[:delivery][id], index) }
+      non_central = contexts.reject { |x| x.exists(x.d, 'DeliveryType/CentralAirDistribution') }.map { |x| x.d.attributes['ID'] }
+      messages = []
+      if integration.empty?
+        unless non_central.empty?
+          return fail_with.call(:missing_input, ["Recovery ventilation has no Integration, and it can't be inferred: " \
+                                                 "#{non_central.map { |id| "Delivery '#{id}'" }.join(', ')} " \
+                                                 "#{non_central.length == 1 ? 'is' : 'are'} not central air distribution. " \
+                                                 "BOSS models recovery only as '#{RECOVERY_INTEGRATION}'."])
+        end
+
+        messages << "Integration inferred as '#{RECOVERY_INTEGRATION}' because every linked delivery is central air."
+      end
+      unless non_central.empty?
+        return fail_with.call(:conflicting_input, non_central.map { |id| "Delivery '#{id}' must be central air distribution" })
+      end
+
+      # Doc row 83 calls recovery not mappeable in buildingsync-measures-gem; BOSS models it with
+      # ComStock's upgrade measure by policy. Property checks come after this gate, so strict mode
+      # always reports row 83 for an otherwise well-formed record.
+      unless @allow_approximations
+        return fail_with.call(:not_mappable, ["#{RECOVERY_CONFIGURATION}: no buildingsync-measures-gem measure (mapping doc row 83); " \
+                                              'BOSS models it with ComStock only when approximations are allowed.'])
+      end
+
+      if COMSTOCK_RECOVERY_EXCLUDED_BUILDING_TYPES.any? { |t| t.casecmp?(@building_type.to_s) }
+        return _result(:not_mappable, sys_id, ids, premises, nil,
+                       ["Not modeled: ComStock's recovery measure excludes building type '#{@building_type}', and " \
+                        'buildingsync-measures-gem has no recovery measure (mapping doc row 83). The baseline has no audited ' \
+                        'heat or energy recovery (any recovery 90.1 requires is still added by the sizing step).'],
+                       configuration: RECOVERY_CONFIGURATION, blocking: false, basis: :policy)
+      end
+
+      # One control-property rule (see _select_other): DemandControlVentilation, VentilationControlMethods
+      # and VentilationZoneControl block only on stand-alone DOAS and Ventilation Only (doc rows 60-61).
+      # Here they are unmapped properties named in the note. MakeupAirSourceID is the one recovery
+      # exception: it names another system as the air source.
+      x_probe = Context.new(sys, other, index)
+      mv = x_probe.mv(other)
+      failures = []
+      if x_probe.exists(mv, 'MakeupAirSourceID')
+        failures << 'MV/MakeupAirSourceID names another system as the air source, which conflicts with recovery on ' \
+                    'the linked central air loop.'
+      end
+      failures << 'Guard failed: O/PrimaryFuel' unless x_probe.guard(other, 'PrimaryFuel', ELECTRIC)
+      return fail_with.call(:conflicting_input, failures) unless failures.empty?
+
+      ventilation_type = (Context.texts(mv, 'VentilationType') & RECOVERY_TYPES).first
       messages << 'Modeled with the ComStock recovery measure, which buildingsync-measures-gem does not provide ' \
                   '(mapping doc row 83).'
-      # ComStock takes no arguments; ventilation_type tells the planner whether to override
-      # ComStock's climate-zone HRV/ERV choice.
+      messages << RECOVERY_TYPE_NOTES.fetch(ventilation_type)
+      messages << RECOVERY_RUN_TIME_NOTE + _ignored_suffix(other)
+      # ComStock takes no arguments; ventilation_type tells the planner whether to add the HRV step.
       _result(:match, sys_id, ids, premises, [:recovery, other.attributes['ID']], messages,
               configuration: RECOVERY_CONFIGURATION, measure: RECOVERY_MEASURE, basis: :policy,
-              measure_arguments: { 'ventilation_type' => (Context.texts(mv, 'VentilationType') & RECOVERY_TYPES).first })
+              measure_arguments: { 'ventilation_type' => ventilation_type })
+    end
+
+    RECOVERY_TYPE_NOTES = {
+      'Heat recovery ventilator' => 'ComStock adds an HRV or an ERV depending on climate zone; BOSS then sets latent ' \
+                                    'effectiveness to 0 on every heat exchanger to match the audited HRV. Where ComStock ' \
+                                    "chose an ERV (humid zones), sensible effectiveness stays at ComStock's ERV value " \
+                                    '(0.675) rather than its HRV value (about 0.75). Exchangers that 90.1 requires keep ' \
+                                    'sensible 0.70/0.75.',
+      'Energy recovery ventilator' => 'ComStock adds an ERV in humid climate zones and an HRV elsewhere; outside humid zones ' \
+                                      'the audited ERV is modeled as an HRV (no latent recovery). Heat exchangers 90.1 ' \
+                                      'requires keep 90.1 ERV values.'
+    }.freeze
+    # Which loops get a 90.1 exchanger or are skipped by ComStock is decided only at run time.
+    RECOVERY_RUN_TIME_NOTE = 'Where 90.1 requires energy recovery, the sizing step adds the heat exchanger and ComStock ' \
+                             'leaves that air loop alone. ComStock also adds no recovery to air loops serving only ' \
+                             'kitchen or dining zones, so those loops have recovery only if 90.1 requires it.'
+
+    # A recovery record on its own air path: every link resolves to a delivery marked both
+    # NoHeating and NoCooling. Missing sources are missing data, not an own path.
+    def _recovery_own_path?(sys, other, index)
+      ids = Context.nodes(other, 'LinkedDeliveryIDs/LinkedDeliveryID').map { |l| l.attributes['IDref'] }
+      !ids.empty? && ids.all? do |id|
+        delivery = index[:delivery][id]
+        next false if delivery.nil?
+
+        x = Context.new(sys, delivery, index)
+        x.exists(x.h, 'NoHeating') && x.exists(x.c, 'NoCooling')
+      end
+    end
+
+    # Ventilation equipment that replaces a delivery owns it (D1): a stand-alone HRV/ERV, or
+    # one on its own air path. Integrated recovery keeps its deliveries selected as conditioning.
+    def _recovery_owns_deliveries?(sys, other, index)
+      Context.texts(other, 'Integration') == [STAND_ALONE] || _recovery_own_path?(sys, other, index)
     end
 
     def _explicit_no_hvac?(x)
@@ -810,12 +920,13 @@ module BOSS
 
     # Row 89 records own their linked deliveries only when every one is explicitly unconditioned;
     # otherwise those deliveries are still evaluated as conditioning deliveries, so a record with
-    # extra MechanicalVentilation children cannot hide the conditioning match. Integrated and
-    # recovery records never own their deliveries. Other equipment records (spot exhaust, air
-    # cleaners, ...) still do; their results block, so the plan falls back either way.
+    # extra MechanicalVentilation children cannot hide the conditioning match. Integrated records
+    # never own their deliveries; recovery records are handled by _recovery_owns_deliveries?.
+    # Other equipment records (spot exhaust, air cleaners, ...) still do; their results block,
+    # so the plan falls back either way.
     # TODO: when those become non-blocking notes (D1 cheap win 8), apply the row 89 rule to them too.
     def _consumes_deliveries?(sys, other, index)
-      return false if _integrated?(other) || _recovery?(sys, other, index)
+      return false if _recovery?(sys, other, index) || _integrated?(other)
       return true if _row89_type(other).nil?
 
       ids = Context.nodes(other, 'LinkedDeliveryIDs/LinkedDeliveryID').map { |l| l.attributes['IDref'] }
@@ -932,7 +1043,7 @@ module BOSS
       # Order matters: recovery and exhaust-only come before the integrated check, so an integrated
       # HRV/ERV keeps its own rules (ComStock recovery or a blocking result) and is never reduced to
       # an integrated-outdoor-air note that drops the heat recovery.
-      return _select_recovery(sys, other, index, linked_ids, premises, folded) if RECOVERY_TYPES.include?(ventilation_type)
+      return _select_recovery(sys, other, index, linked_ids, premises, folded, ventilation_links) if RECOVERY_TYPES.include?(ventilation_type)
 
       if NOT_MAPPABLE_OTHER.key?(ventilation_type)
         configuration = NOT_MAPPABLE_OTHER[ventilation_type]
@@ -989,6 +1100,8 @@ module BOSS
       end
 
       mv = x_probe.mv(other)
+      # Doc rows 60-61 list these control properties as absent or guards for stand-alone DOAS and
+      # Ventilation Only; everywhere else they are unmapped properties named in a note.
       failures = contexts.flat_map { |x| self.class.central_air_absent(x) }.uniq.map { |p| "#{p} must be absent" }
       failures += ['MakeupAirSourceID', 'VentilationControlMethods', 'VentilationZoneControl']
                   .select { |p| x_probe.exists(mv, p) }.map { |p| "MV/#{p} must be absent" }
