@@ -692,6 +692,11 @@
                   </auc:UserDefinedFields>
                   <auc:Quantity>1</auc:Quantity>
                 </auc:HeatingSource>
+                <auc:HeatingSource ID="HeatingSource-NoHeating">
+                  <auc:HeatingSourceType>
+                    <auc:NoHeating></auc:NoHeating>
+                  </auc:HeatingSourceType>
+                </auc:HeatingSource>
               </auc:HeatingSources>
               <auc:CoolingSources>
                 <auc:CoolingSource ID="CoolingSource-44989500">
@@ -763,6 +768,11 @@
                   </auc:UserDefinedFields>
                   <auc:Quantity>4</auc:Quantity>
                 </auc:CoolingSource>
+                <auc:CoolingSource ID="CoolingSource-NoCooling">
+                  <auc:CoolingSourceType>
+                    <auc:NoCooling></auc:NoCooling>
+                  </auc:CoolingSourceType>
+                </auc:CoolingSource>
               </auc:CoolingSources>
               <auc:Deliveries>
                 <auc:Delivery ID="Delivery-44989380">
@@ -772,6 +782,7 @@
                     </auc:CentralAirDistribution>
                   </auc:DeliveryType>
                   <auc:HeatingSourceID IDref="HeatingSource-44989520"></auc:HeatingSourceID>
+                  <auc:CoolingSourceID IDref="CoolingSource-NoCooling"></auc:CoolingSourceID>
                 </auc:Delivery>
                 <auc:Delivery ID="Delivery-44989400">
                   <auc:DeliveryType>
@@ -782,6 +793,7 @@
                       </auc:FanBased>
                     </auc:ZoneEquipment>
                   </auc:DeliveryType>
+                  <auc:HeatingSourceID IDref="HeatingSource-NoHeating"></auc:HeatingSourceID>
                   <auc:CoolingSourceID IDref="CoolingSource-44989500"></auc:CoolingSourceID>
                 </auc:Delivery>
               </auc:Deliveries>

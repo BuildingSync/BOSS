@@ -225,6 +225,14 @@ RSpec.describe BOSS::HvacTopologySelector do
       end
     end
 
+    it 'names a cooling-only PTAC ahead of the generic row, which keeps fan coils, VRF and radiant' do
+      ptac = select_from(system_xml.call(delivery: '<ZoneEquipment/>', heating: no_heating,
+                                         cooling: dx.call('Packaged terminal air conditioner (PTAC)'))).first
+      expect([ptac.status, ptac.configuration]).to eq([:not_mappable, 'Cooling-only PTAC'])
+      four_pipe = select_from(system_xml.call(delivery: fan_coil.call('Fan coil 4 pipe'), heating: no_heating, cooling: chilled_water)).first
+      expect([four_pipe.status, four_pipe.configuration]).to eq([:not_mappable, 'Heating-only or cooling-only paired system'])
+    end
+
     it 'reports family-only data as missing input' do
       result = select_from('<PrincipalHVACSystemType>Packaged Rooftop Air Conditioner</PrincipalHVACSystemType>').first
       expect(result.status).to eq(:missing_input)

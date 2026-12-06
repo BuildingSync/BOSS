@@ -12,19 +12,39 @@ require 'rexml/document'
 require 'BOSS/boss'
 require 'BOSS/constants'
 
-RSpec.describe 'Central furnace with cooling-only PTAC' do
-  files_dir = File.expand_path('../../files/v2.7.0', __dir__)
-  l200_path = File.join(files_dir, 'l200_hvac', 'Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml')
-  original_path = File.join(files_dir, 'Example_NYC_Energy_Efficiency_Report_Property_2.xml')
-
+# Reads the NYC l200 fixture's HVACSystems and edits them in memory.
+module TerminalCoolingFixture
   def hvac_systems(path)
     doc = REXML::Document.new(File.read(path), ignore_whitespace_nodes: :all)
     REXML::XPath.first(doc, "//*[local-name()='HVACSystems']")
   end
 
-  def select(systems) = BOSS::HvacTopologySelector.new.select(systems)
-
   def element(systems, id) = REXML::XPath.first(systems, ".//*[@ID='#{id}']")
+
+  # Builds the absent-reference form #37 paired from the fixture's explicit form: drops the heating
+  # delivery's CoolingSourceID (heating:) and/or the PTAC delivery's HeatingSourceID (cooling:), and
+  # the NoCooling / NoHeating source each one referenced.
+  def absent_form(systems, heating: true, cooling: true)
+    [['Delivery-44989380', 'CoolingSourceID', 'CoolingSource-NoCooling', heating],
+     ['Delivery-44989400', 'HeatingSourceID', 'HeatingSource-NoHeating', cooling]].each do |delivery_id, ref, source_id, drop|
+      next unless drop
+
+      delivery = element(systems, delivery_id)
+      delivery.delete_element(delivery.elements["*[local-name()='#{ref}']"])
+      element(systems, source_id).parent.delete_element(element(systems, source_id))
+    end
+    systems
+  end
+end
+
+RSpec.describe 'Central furnace with cooling-only PTAC' do
+  include TerminalCoolingFixture
+
+  files_dir = File.expand_path('../../files/v2.7.0', __dir__)
+  l200_path = File.join(files_dir, 'l200_hvac', 'Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml')
+  original_path = File.join(files_dir, 'Example_NYC_Energy_Efficiency_Report_Property_2.xml')
+
+  def select(systems) = BOSS::HvacTopologySelector.new.select(systems)
 
   it 'selects one match from standard elements, plus a non-blocking note for the untyped ventilation record' do
     results = select(hvac_systems(l200_path))
@@ -50,12 +70,9 @@ RSpec.describe 'Central furnace with cooling-only PTAC' do
     expect(select(systems).map(&:configuration)).not_to include('Central furnace with cooling-only PTAC')
   end
 
-  it 'does not match when the heating delivery also references the cooling source' do
+  it 'does not match when the heating delivery references the PTAC cooling source' do
     systems = hvac_systems(l200_path)
-    delivery = element(systems, 'Delivery-44989380')
-    ref = REXML::Element.new('auc:CoolingSourceID')
-    ref.add_attribute('IDref', 'CoolingSource-44989500')
-    delivery.add_element(ref)
+    element(systems, 'Delivery-44989380').elements['*[local-name()="CoolingSourceID"]'].add_attribute('IDref', 'CoolingSource-44989500')
     expect(select(systems).map(&:status)).not_to include(:match)
   end
 
@@ -132,17 +149,19 @@ RSpec.describe 'Central furnace with cooling-only PTAC' do
       end
     end
 
+    # With the fixture's NoCooling source, a radiant floor or 4-pipe fan coil also fires the generic
+    # heating-only row, which pairing does not supersede.
+    paired_row = [:not_mappable, 'Heating-only or cooling-only paired system']
     {
-      'radiant' => [nil, 'Radiant', 'Radiant floor or ceiling', [:conflicting_input, nil], 'Delivery-44989380: Z/Radiant must be absent'],
+      'radiant' => [nil, 'Radiant', 'Radiant floor or ceiling', paired_row, '(heating delivery Delivery-44989380)'],
       'other equipment' => [nil, 'Other', nil, [:conflicting_input, nil], 'Delivery-44989380: Z/Other must be absent'],
-      'a 4-pipe fan coil' => [nil, 'FanBased', 'Fan coil 4 pipe', [:conflicting_input, nil],
-                              'Delivery-44989380: Z/FanBased/FanBasedDistributionType must be absent'],
+      'a radiator' => [nil, 'Radiant', 'Radiator', [:conflicting_input, nil], 'Delivery-44989380: Z/Radiant must be absent'],
+      'a 4-pipe fan coil' => [nil, 'FanBased', 'Fan coil 4 pipe', paired_row, '(heating delivery Delivery-44989380)'],
       'a mini-split fan coil' => [nil, 'FanBased', 'Mini-split', [:not_mappable, 'Split / mini-split / multi-split heat pump'],
                                   '(heating delivery Delivery-44989380)'],
       'a 2-pipe fan coil on hot water' => ['Natural gas', 'FanBased', 'Fan coil 2 pipe', [:not_mappable, 'Two-pipe / changeover fan coil'],
                                            '(heating delivery Delivery-44989380)'],
-      'radiant on hot water' => ['Natural gas', 'Radiant', 'Radiant floor or ceiling', [:conflicting_input, nil],
-                                 'Delivery-44989380: Z/Radiant must be absent']
+      'radiant on hot water' => ['Natural gas', 'Radiant', 'Radiant floor or ceiling', paired_row, '(heating delivery Delivery-44989380)']
     }.each do |label, (fuel, name, type, (status, row), message)|
       it "does not pair a baseboard delivery that also has #{label}" do
         systems = hvac_systems(l200_path)
@@ -164,13 +183,26 @@ RSpec.describe 'Central furnace with cooling-only PTAC' do
       expect([result.status, result.messages]).to eq [:conflicting_input, ['Delivery-44989380: Guard failed: HS/HeatingMedium']]
     end
 
+    { 'Electric baseboard with cooling-only PTAC' => nil, 'Hot water baseboard with cooling-only PTAC' => 'Natural gas' }.each do |configuration, fuel|
+      it "pairs #{configuration} plainly in the explicit form, and by policy in the absent form" do
+        outcomes = [false, true].product([true, false]).map do |absent, allow|
+          systems = hvac_systems(l200_path)
+          swap_heating(systems, fuel)
+          baseboard_delivery(systems)
+          absent_form(systems) if absent
+          result = BOSS::HvacTopologySelector.new(allow_approximations: allow).select(systems).first
+          [result.status, result.configuration, result.basis]
+        end
+        expect(outcomes).to eq [[:match, configuration, nil], [:match, configuration, nil],
+                                [:match, configuration, :policy], [:missing_input, configuration, nil]]
+      end
+    end
+
     it 'maps a PTAC with a hot water coil' do
       systems = hvac_systems(l200_path)
       swap_heating(systems, 'Natural gas')
       element(systems, 'Delivery-44989380').parent.delete_element(element(systems, 'Delivery-44989380'))
-      cooling = element(systems, 'Delivery-44989400')
-      cooling.insert_before(cooling.elements['*[local-name()="CoolingSourceID"]'],
-                            REXML::Element.new('auc:HeatingSourceID').tap { |e| e.add_attribute('IDref', 'HeatingSource-44989520') })
+      element(systems, 'Delivery-44989400').elements['*[local-name()="HeatingSourceID"]'].add_attribute('IDref', 'HeatingSource-44989520')
       links = element(systems, 'OtherHVACSystemType-44989440').elements['*[local-name()="LinkedDeliveryIDs"]']
       links.delete_element(links.elements['*[@IDref="Delivery-44989380"]'])
       results = select(systems).select { |r| r.status == :match }
@@ -209,14 +241,9 @@ RSpec.describe 'Central furnace with cooling-only PTAC' do
 end
 
 RSpec.describe 'Heating with terminal cooling: single-delivery checks on the furnace and PTAC halves' do
+  include TerminalCoolingFixture
+
   l200_path = File.expand_path('../../files/v2.7.0/l200_hvac/Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml', __dir__)
-
-  def hvac_systems(path)
-    doc = REXML::Document.new(File.read(path), ignore_whitespace_nodes: :all)
-    REXML::XPath.first(doc, "//*[local-name()='HVACSystems']")
-  end
-
-  def element(systems, id) = REXML::XPath.first(systems, ".//*[@ID='#{id}']")
 
   def central_air(systems) = REXML::XPath.first(element(systems, 'Delivery-44989380'), ".//*[local-name()='CentralAirDistribution']")
 
@@ -345,5 +372,81 @@ RSpec.describe 'Heating with terminal cooling: single-delivery checks on the fur
     result = pair(systems)
     expect(result.status).to eq :conflicting_input
     expect(result.messages.join).to include("'HeatingPlant-missing' does not resolve")
+  end
+end
+
+RSpec.describe 'Heating with terminal cooling: NoCooling / NoHeating references' do
+  include TerminalCoolingFixture
+
+  l200_path = File.expand_path('../../files/v2.7.0/l200_hvac/Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml', __dir__)
+  configuration = 'Central furnace with cooling-only PTAC'
+
+  def pair(systems, **options) = BOSS::HvacTopologySelector.new(**options).select(systems).first
+
+  def plan(systems, **options) = BOSS::BaselineHvacPlanner.new(**options).plan(systems, '90.1-2019')
+
+  it 'pairs the explicit form (mapping doc line 38) as a plain match in both modes, listing every source, heating delivery first' do
+    [true, false].each do |allow|
+      result = pair(hvac_systems(l200_path), allow_approximations: allow)
+      expect([result.status, result.configuration, result.blocking, result.basis]).to eq [:match, configuration, nil, nil]
+      expect(result.record_ids).to eq ['Delivery-44989380', 'Delivery-44989400', 'HeatingSource-44989520', 'CoolingSource-NoCooling',
+                                       'HeatingSource-NoHeating', 'CoolingSource-44989500']
+      expect(result.messages.length).to eq 1
+    end
+  end
+
+  {
+    'absent/absent' => [{}, 'Delivery Delivery-44989380 has no CoolingSourceID and Delivery Delivery-44989400 has no HeatingSourceID; ' \
+                            'BOSS reads the missing references as no cooling and no heating for hvac_heating_with_terminal_cooling. ' \
+                            'This is BOSS policy: mapping doc line 38 requires an explicit NoCooling/NoHeating source. ' \
+                            'Add both to remove this warning.',
+                        'Missing Delivery-44989380/CoolingSourceID, Delivery-44989400/HeatingSourceID: mapping doc line 38 requires ' \
+                        'a CoolingSource with NoCooling and a HeatingSource with NoHeating; BOSS reads a missing reference as none ' \
+                        'only when approximations are allowed.'],
+    'explicit NoCooling only' => [{ heating: false }, 'Delivery Delivery-44989400 has no HeatingSourceID; BOSS reads the missing ' \
+                                                      'reference as no heating for hvac_heating_with_terminal_cooling. This is BOSS ' \
+                                                      'policy: mapping doc line 38 requires an explicit NoCooling/NoHeating source. ' \
+                                                      'Add one to remove this warning.',
+                                  'Missing Delivery-44989400/HeatingSourceID: mapping doc line 38 requires a HeatingSource with ' \
+                                  'NoHeating; BOSS reads a missing reference as none only when approximations are allowed.'],
+    'explicit NoHeating only' => [{ cooling: false }, 'Delivery Delivery-44989380 has no CoolingSourceID; BOSS reads the missing ' \
+                                                      'reference as no cooling for hvac_heating_with_terminal_cooling. This is BOSS ' \
+                                                      'policy: mapping doc line 38 requires an explicit NoCooling/NoHeating source. ' \
+                                                      'Add one to remove this warning.',
+                                  'Missing Delivery-44989380/CoolingSourceID: mapping doc line 38 requires a CoolingSource with ' \
+                                  'NoCooling; BOSS reads a missing reference as none only when approximations are allowed.']
+  }.each do |form, (drop, warning, strict)|
+    it "pairs the #{form} form as a policy match, and blocks it as missing input in strict mode" do
+      result = pair(absent_form(hvac_systems(l200_path), **drop))
+      expect([result.status, result.configuration, result.blocking, result.basis]).to eq [:match, configuration, nil, :policy]
+      expect(result.measure_arguments).to eq('heating_source' => 'central_gas_furnace')
+      expect(result.messages.last).to eq warning
+
+      result = pair(absent_form(hvac_systems(l200_path), **drop), allow_approximations: false)
+      expect([result.status, result.configuration, result.blocking, result.basis]).to eq [:missing_input, configuration, nil, nil]
+      expect(result.record_ids.first(2)).to eq ['Delivery-44989380', 'Delivery-44989400']
+      expect(result.messages).to eq [strict]
+    end
+  end
+
+  it 'plans topology with no warning for the explicit form, and a policy warning or a fallback for the absent form' do
+    expect(plan(hvac_systems(l200_path)).note_entries.map { |n| n[:level] }).not_to include(:warn)
+
+    absent = plan(absent_form(hvac_systems(l200_path)))
+    expect(absent.status).to eq :topology
+    warning = absent.note_entries.find { |n| n[:level] == :warn }
+    expect([warning[:basis], warning[:applied]]).to eq [:policy, true]
+    expect(warning[:text]).to include('mapping doc line 38')
+
+    strict = plan(absent_form(hvac_systems(l200_path)), allow_approximations: false)
+    expect(strict.status).to eq :fallback
+    expect(strict.messages.join("\n")).to include('Delivery-44989380/CoolingSourceID')
+  end
+
+  it 'names the cooling-only PTAC row for an explicit PTAC delivery left unpaired' do
+    systems = hvac_systems(l200_path)
+    element(systems, 'Delivery-44989380').elements['*[local-name()="CoolingSourceID"]'].add_attribute('IDref', 'CoolingSource-44989500')
+    result = BOSS::HvacTopologySelector.new.select(systems).find { |r| r.record_ids.first == 'Delivery-44989400' }
+    expect([result.status, result.configuration]).to eq [:not_mappable, 'Cooling-only PTAC']
   end
 end

@@ -196,6 +196,13 @@ module BOSS
         exists(h, 'Furnace') && eq(hs, 'PrimaryFuel', 'Natural gas') && eq(hs, 'HeatingMedium', 'Air')
       end
 
+      # Heating-only: a CoolingSource with NoCooling (the mapping doc line 38 form), or no
+      # CoolingSourceID, which only pairing reads as none (BOSS policy).
+      def heating_only = ref_ids(d, 'CoolingSourceID').empty? || exists(c, 'NoCooling')
+
+      # Cooling-only: a HeatingSource with NoHeating, or no HeatingSourceID (BOSS policy, as above).
+      def cooling_only = ref_ids(d, 'HeatingSourceID').empty? || exists(h, 'NoHeating')
+
       def zone_equipment_only
         !z.nil? && ['Convection', 'Radiant', 'Other'].all? { |n| absent(z, n) }
       end
@@ -469,9 +476,12 @@ module BOSS
       ['Baseboard / radiator', lambda { |x|
         x.eq(x.z, 'Convection/ConvectionType', 'Perimeter baseboard') || x.eq(x.z, 'Radiant/RadiantType', 'Radiator')
       }],
+      # Built only as the cooling half of a heating_with_terminal_cooling pair, which supersedes this row.
+      ['Cooling-only PTAC', lambda { |x|
+        x.exists(x.h, 'NoHeating') && x.eq(x.dx, 'DXSystemType', 'Packaged terminal air conditioner (PTAC)')
+      }],
       ['Heating-only or cooling-only paired system', lambda { |x|
-        paired = x.eq(x.dx, 'DXSystemType', 'Packaged terminal air conditioner (PTAC)') ||
-                 x.one_of(x.fc, 'FanCoilType', ['Fan coil 4 pipe', 'VRF terminal units']) ||
+        paired = x.one_of(x.fc, 'FanCoilType', ['Fan coil 4 pipe', 'VRF terminal units']) ||
                  x.eq(x.z, 'Radiant/RadiantType', 'Radiant floor or ceiling')
         hydronic = x.eq(x.fc, 'FanCoilType', 'Fan coil 4 pipe') || x.eq(x.z, 'Radiant/RadiantType', 'Radiant floor or ceiling')
         (x.exists(x.h, 'NoHeating') && paired) || (x.exists(x.c, 'NoCooling') && hydronic)
@@ -557,7 +567,7 @@ module BOSS
     # heating halves are listed in the order a heating-only delivery is tried. :required picks the
     # candidate; :absent and :guards fail the pair as they fail a DELIVERY_RULES match row.
     # :supersedes names NOT_MAPPABLE_DELIVERY rows that do not reject a half when its lambda is true,
-    # because the measure builds that configuration when paired (doc rows 72 and 74 predate it; the
+    # because the measure builds that configuration when paired (doc rows 72-74 predate it; the
     # measures-gem measure README documents it). A superseded row still gives a plain match, so these
     # pairs do not block with allow_approximations false.
     TERMINAL_COOLING_HALVES = {
@@ -597,7 +607,8 @@ module BOSS
       },
       cooling: {
         required: ->(x) { x.zone_equipment_only && x.ptac_cooling },
-        supersedes: {},
+        # Fires only in the explicit form (a NoHeating HeatingSource).
+        supersedes: { 'Cooling-only PTAC' => TERMINAL_COOLING_ALWAYS },
         absent: TERMINAL_COOLING_ZONE_FAN_ABSENT,
         guards: lambda { |x|
           [
@@ -710,7 +721,7 @@ module BOSS
 
     # The heating_with_terminal_cooling variant of a heating-only delivery, or nil.
     def _separate_heating_variant(x)
-      return nil if x.hs.nil? || !x.ref_ids(x.d, 'CoolingSourceID').empty?
+      return nil if x.hs.nil? || !x.heating_only
 
       (TERMINAL_COOLING_HALVES.keys - [:cooling]).find { |variant| TERMINAL_COOLING_HALVES[variant][:required].call(x) }
     end
@@ -719,6 +730,8 @@ module BOSS
     # plus a cooling-only zone-equipment delivery from PTACs, in the same HVACSystem and premises,
     # is one heating_with_terminal_cooling configuration. Each half gets the single-delivery checks
     # (reject rows, absent and guards) through TERMINAL_COOLING_HALVES; any failure blocks the pair.
+    # Each half is heating-only or cooling-only through an explicit NoCooling / NoHeating source (a
+    # plain match) or a missing reference (BOSS policy; see _absent_pair_reference_message).
     # @return [Array(Result, Array<String>), nil] the result and the delivery IDs it covers
     def _heating_with_terminal_cooling(sys, deliveries, index)
       contexts = deliveries.map { |d| Context.new(sys, d, index) }
@@ -726,7 +739,7 @@ module BOSS
 
       heating = contexts.filter_map { |x| (variant = _separate_heating_variant(x)) && [x, variant] }
       cooling = contexts.select do |x|
-        !x.cs.nil? && x.ref_ids(x.d, 'HeatingSourceID').empty? && TERMINAL_COOLING_HALVES[:cooling][:required].call(x)
+        !x.cs.nil? && x.cooling_only && TERMINAL_COOLING_HALVES[:cooling][:required].call(x)
       end
       return nil unless heating.length == 1 && cooling.length == 1
 
@@ -734,7 +747,7 @@ module BOSS
       cx = cooling.first
       configuration = TERMINAL_COOLING_CONFIGURATIONS[variant]
       delivery_ids = [hx.d, cx.d].map { |el| el.attributes['ID'] }
-      ids = delivery_ids + [hx.hs, cx.cs, hx.hp].compact.map { |el| el.attributes['ID'] }
+      ids = delivery_ids + [hx.hs, hx.cs, cx.hs, cx.cs, hx.hp].compact.map { |el| el.attributes['ID'] }
       premises = _premises(hx.d, sys)
       sys_id = sys.attributes['ID']
       fail_with = lambda do |status, messages, label = configuration|
@@ -777,9 +790,38 @@ module BOSS
       quantity = ->(record) { Context.texts(record, 'Quantity').first || '1' }
       messages = ["Source inventory kept as recorded: #{hx.hs.attributes['ID']} quantity #{quantity.call(hx.hs)}, " \
                   "#{cx.cs.attributes['ID']} quantity #{quantity.call(cx.cs)}. Generated: one PTAC per model zone in scope."]
+      absent = _absent_pair_reference_message(hx, cx)
+      return fail_with.call(:missing_input, [absent]) if absent && !@allow_approximations
+
+      messages << absent if absent
       [_result(:match, sys_id, ids, premises, [:delivery_pair, *delivery_ids], messages,
-               configuration:, measure: TERMINAL_COOLING_MEASURE, measure_arguments: arguments),
+               configuration:, measure: TERMINAL_COOLING_MEASURE, measure_arguments: arguments, basis: absent && :policy),
        delivery_ids]
+    end
+
+    # Mapping doc line 38 requires both references on every delivery, including explicit NoCooling /
+    # NoHeating sources. Reading a missing reference on a pair half as none is BOSS policy: a WARN
+    # note, or blocking missing input when approximations are not allowed.
+    # @return [String, nil] nil for the explicit form
+    def _absent_pair_reference_message(heating, cooling)
+      absent = []
+      if heating.ref_ids(heating.d, 'CoolingSourceID').empty?
+        absent << [heating.d, 'CoolingSourceID', 'no cooling', 'a CoolingSource with NoCooling']
+      end
+      if cooling.ref_ids(cooling.d, 'HeatingSourceID').empty?
+        absent << [cooling.d, 'HeatingSourceID', 'no heating', 'a HeatingSource with NoHeating']
+      end
+      return nil if absent.empty?
+
+      unless @allow_approximations
+        return "Missing #{absent.map { |d, ref, _, _| "#{d.attributes['ID']}/#{ref}" }.join(', ')}: mapping doc line 38 requires " \
+               "#{absent.map(&:last).join(' and ')}; BOSS reads a missing reference as none only when approximations are allowed."
+      end
+
+      "#{absent.map { |d, ref, _, _| "Delivery #{d.attributes['ID']} has no #{ref}" }.join(' and ')}; BOSS reads the missing " \
+        "#{absent.length > 1 ? 'references' : 'reference'} as #{absent.map { |a| a[2] }.join(' and ')} for #{TERMINAL_COOLING_MEASURE}. " \
+        'This is BOSS policy: mapping doc line 38 requires an explicit NoCooling/NoHeating source. ' \
+        "Add #{absent.length > 1 ? 'both' : 'one'} to remove this warning."
     end
 
     ECONOMIZER_ONLY_CHILDREN = ['AirSideEconomizer', 'SupplyAirTemperatureResetControl', 'StaticPressureResetControl'].freeze
