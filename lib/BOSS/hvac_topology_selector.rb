@@ -7,13 +7,15 @@
 # *******************************************************************************
 
 require 'rexml/document'
+require 'BOSS/premises_scope'
 
 module BOSS
   # Selects split HVAC topology measures from detailed BuildingSync HVACSystem data using
   # the predicates in buildingsync-measures-gem docs/HVAC_MAPPING_AND_MIGRATION.md.
   #
-  # Every conditioning Delivery and every OtherHVACSystem yields exactly one Result, so no
-  # constituent is dropped. An economizer-only delivery folded into its central delivery
+  # Every conditioning Delivery and every OtherHVACSystem is covered by exactly one Result, so no
+  # constituent is dropped; a heating_with_terminal_cooling configuration covers its heating-only and
+  # cooling-only PTAC deliveries. An economizer-only delivery folded into its central delivery
   # yields its own note Result. Model zone resolution, call grouping, and quantity-vs-zone-count
   # guards need the model crosswalk and are left to later steps; results carry the
   # LinkedPremises references and a group_key for that work.
@@ -602,6 +604,13 @@ module BOSS
       'hot_water_baseboard' => 'Hot water baseboard with cooling-only PTAC',
       'electric_baseboard' => 'Electric baseboard with cooling-only PTAC'
     }.freeze
+    PAIRING = 'Pairing heating-only and cooling-only PTAC deliveries'
+    # Heating variants whose measure call builds one shared plant or furnace, so every heating
+    # delivery it covers must name the same one: [Context reader, plural, singular, what is built].
+    TERMINAL_COOLING_IDENTITY = {
+      'central_gas_furnace' => [:hs, 'furnaces', 'furnace', 'furnace air loop'],
+      'hot_water_baseboard' => [:hp, 'boiler plants', 'boiler plant', 'boiler loop']
+    }.freeze
 
     TERMINAL_COOLING_ALWAYS = ->(_x) { true }
     TERMINAL_COOLING_ZONE_FAN_ABSENT = ->(x) { x.fan_based_distribution(x.z) ? ['Z/FanBased/FanBasedDistributionType'] : [] }
@@ -738,12 +747,11 @@ module BOSS
         id = d.attributes['ID']
         ventilation_links.key?(id) || recovery_owned.include?(id) || folded.key?(id)
       end
-      pair, paired_ids = _heating_with_terminal_cooling(sys, open, index)
-      paired_ids ||= []
+      pairs, paired_ids = _heating_with_terminal_cooling(sys, open, index)
       results = open.reject { |d| paired_ids.include?(d.attributes['ID']) }
                     .map { |delivery| _select_delivery(sys, delivery, index) }
       fold_notes = folded.map { |delivery_id, host_id| _economizer_note(sys, index[:delivery][delivery_id], host_id) }
-      [pair].compact + results + fold_notes + others.map { |other| _select_other(sys, other, index, ventilation_links, folded) }
+      pairs + results + fold_notes + others.map { |other| _select_other(sys, other, index, ventilation_links, folded) }
     end
 
     # The mapping doc rejects extra delivery mechanisms (line 94); reading an economizer-only
@@ -773,34 +781,149 @@ module BOSS
       (TERMINAL_COOLING_HALVES.keys - [:cooling]).find { |variant| TERMINAL_COOLING_HALVES[variant][:required].call(x) }
     end
 
-    # A heating-only delivery (central gas furnace, or hot-water or electric perimeter baseboard)
-    # plus a cooling-only zone-equipment delivery from PTACs, in the same HVACSystem and premises,
-    # is one heating_with_terminal_cooling configuration. Each half gets the single-delivery checks
-    # (reject rows, absent and guards) through TERMINAL_COOLING_HALVES; any failure blocks the pair.
+    # Heating-only deliveries (central gas furnace, or hot-water or electric perimeter baseboard) plus
+    # cooling-only zone-equipment deliveries from PTACs, in the same HVACSystem and on the same
+    # normalized premises (PremisesScope), are heating_with_terminal_cooling configurations:
+    #   1. one heating and one PTAC delivery per premises key;
+    #   2. then the leftovers as one configuration, when the heating deliveries share a variant and
+    #      both sides split the same premises into distinct parts (_terminal_cooling_union?).
+    # Every configuration of a variant must use one plant or furnace (_terminal_cooling_identity).
+    # Leftovers on both sides give one blocking result; leftovers on one side are selected alone.
+    # A candidate with its own broken reference is left to _select_delivery, which reports it.
     # Each half is heating-only or cooling-only through an explicit NoCooling / NoHeating source (a
     # plain match) or a missing reference (BOSS policy; see _absent_pair_reference_message).
-    # @return [Array(Result, Array<String>), nil] the result and the delivery IDs it covers
+    # @return [Array(Array<Result>, Array<String>)] the results and the delivery IDs they cover
     def _heating_with_terminal_cooling(sys, deliveries, index)
       contexts = deliveries.map { |d| Context.new(sys, d, index) }
-      return nil unless contexts.all? { |x| x.conflicts.empty? }
-
+      # Predicates first: hp resolves lazily, so its conflicts exist only after them.
       heating = contexts.filter_map { |x| (variant = _separate_heating_variant(x)) && [x, variant] }
-      cooling = contexts.select do |x|
-        !x.cs.nil? && x.cooling_only && TERMINAL_COOLING_HALVES[:cooling][:required].call(x)
-      end
-      return nil unless heating.length == 1 && cooling.length == 1
+                        .select { |x, _| x.conflicts.empty? }
+      cooling = contexts.select { |x| !x.cs.nil? && x.cooling_only && TERMINAL_COOLING_HALVES[:cooling][:required].call(x) }
+                        .select { |x| x.conflicts.empty? }
+      return [[], []] if heating.empty? || cooling.empty?
 
-      hx, variant = heating.first
-      cx = cooling.first
+      key = ->(x) { PremisesScope.key(_premises(x.d, sys), sys.document) }
+      heating_by = heating.group_by { |x, _| key.call(x) }
+      cooling_by = cooling.group_by { |x| key.call(x) }
+      groups = (heating_by.keys & cooling_by.keys).compact.filter_map do |scope|
+        [heating_by[scope], cooling_by[scope]] if heating_by[scope].length == 1 && cooling_by[scope].length == 1
+      end
+      paired = groups.flat_map { |hs, cs| hs.map(&:first) + cs }
+      left_heating = heating.reject { |x, _| paired.include?(x) }
+      left_cooling = cooling - paired
+      if _terminal_cooling_union?(sys, left_heating, left_cooling, key)
+        groups << [left_heating, left_cooling]
+        left_heating = []
+        left_cooling = []
+      end
+
+      identity, conflicting = _terminal_cooling_identity(sys, groups)
+      results = (groups - conflicting).map { |hs, cs| _terminal_cooling_result(sys, hs, cs) } + identity
+      covered = groups.flat_map { |hs, cs| hs.map(&:first) + cs }
+      unless left_heating.empty? || left_cooling.empty?
+        results << _unpaired_terminal_cooling_result(sys, left_heating, left_cooling, key)
+        covered += left_heating.map(&:first) + left_cooling
+      end
+      [results, covered.map { |x| x.d.attributes['ID'] }]
+    end
+
+    # Pass 2: the leftover heating deliveries (one variant) and PTAC deliveries serve the same
+    # premises together. A side with several deliveries must split the premises into parts: each
+    # links only Sections (not a 'Whole building' Section), Spaces or ThermalZones, and no part twice.
+    def _terminal_cooling_union?(sys, heating, cooling, key)
+      return false if heating.empty? || cooling.empty? || heating.map(&:last).uniq.length > 1
+      return false if (heating.map(&:first) + cooling).any? { |x| key.call(x).nil? }
+
+      parts = lambda do |list|
+        next true if list.length == 1
+
+        raw = list.flat_map { |x| _premises(x.d, sys).uniq }
+        raw.all? { |p| ['Section', 'Space', 'ThermalZone'].include?(p[:type]) && !PremisesScope.whole_building_section?(p, sys.document) } &&
+          raw.map { |p| [p[:type], p[:id]] }.uniq.length == raw.length
+      end
+      union = ->(list) { PremisesScope.key(list.flat_map { |x| _premises(x.d, sys) }, sys.document) }
+      parts.call(heating.map(&:first)) && parts.call(cooling) && union.call(heating.map(&:first)) == union.call(cooling)
+    end
+
+    # One measure call builds one plant (hot water) or one furnace loop, and the planner merges pairs
+    # with the same arguments into one call, so a variant's configurations in one HVACSystem must
+    # name one plant or furnace.
+    # @return [Array(Array<Result>, Array)] blocking results, and the groups they replace
+    def _terminal_cooling_identity(sys, groups)
+      results = []
+      conflicting = []
+      groups.group_by { |hs, _| hs.first.last }.each do |variant, list|
+        reader, plural, singular, built = TERMINAL_COOLING_IDENTITY[variant]
+        next if reader.nil?
+
+        records = list.flat_map { |hs, _| hs.map { |x, _| x.public_send(reader) } }.uniq { |r| r.attributes['ID'] }
+        next if records.length < 2
+
+        delivery_ids = ->(xs) { xs.map { |x| x.d.attributes['ID'] }.join(', ') }
+        subject = if list.length == 1
+                    "heating deliveries #{delivery_ids.call(list.first.first.map(&:first))}"
+                  else
+                    "the pairs #{list.map { |hs, cs| "#{delivery_ids.call(hs.map(&:first))} with #{delivery_ids.call(cs)}" }.join('; ')}"
+                  end
+        message = "#{PAIRING}: #{subject} use different #{plural} (#{records.map { |r| r.attributes['ID'] }.join(', ')}); " \
+                  "#{TERMINAL_COOLING_MEASURE} builds one #{built} per call, so BOSS cannot keep them apart. " \
+                  "Use one #{singular} for these deliveries."
+        contexts = list.flat_map { |hs, _| hs.map(&:first) } + list.flat_map(&:last)
+        ids = contexts.map { |x| x.d.attributes['ID'] } + records.map { |r| r.attributes['ID'] }
+        premises = contexts.flat_map { |x| _premises(x.d, sys) }.uniq
+        results << _result(:conflicting_input, sys.attributes['ID'], ids, premises, nil, [message],
+                           configuration: TERMINAL_COOLING_CONFIGURATIONS[variant])
+        conflicting += list
+      end
+      [results, conflicting]
+    end
+
+    # Heating and PTAC deliveries left over on both sides: on different premises, without premises,
+    # or more than one on the same premises. One blocking result covers them.
+    def _unpaired_terminal_cooling_result(sys, heating, cooling, key)
+      contexts = heating.map(&:first) + cooling
+      keys = contexts.map { |x| key.call(x) }
+      describe = lambda do |x|
+        scope = key.call(x)
+        "#{x.d.attributes['ID']} (#{scope ? scope.map { |p| "#{p[:type]} #{p[:id]}" }.join(', ') : 'no premises'})"
+      end
+      repeated = [heating.map { |x, _| key.call(x) }, cooling.map { |x| key.call(x) }].any? { |list| list.compact.uniq.length < list.compact.length }
+      lead = if keys.any?(&:nil?)
+               'BOSS pairs deliveries by the premises they serve. Link each delivery (or its HVACSystem) to its premises.'
+             elsif repeated
+               'BOSS cannot tell which heating delivery goes with which PTAC delivery: more than one serves the same premises. ' \
+                 'Give each heating delivery and its PTAC delivery the same LinkedPremises, distinct from the other pairs.'
+             else
+               "The heating and cooling deliveries must serve the same premises (#{TERMINAL_COOLING_MEASURE} builds both in the " \
+                 'same zones). Link each heating delivery and its PTAC delivery to the same premises.'
+             end
+      message = "#{PAIRING}: heating #{heating.map { |x, _| describe.call(x) }.join(', ')}; cooling-only PTAC " \
+                "#{cooling.map { |x| describe.call(x) }.join(', ')}. #{lead}"
+      variants = heating.map(&:last).uniq
+      configuration = variants.length == 1 ? TERMINAL_COOLING_CONFIGURATIONS[variants.first] : 'Heating with cooling-only PTAC'
+      _result(:conflicting_input, sys.attributes['ID'], contexts.map { |x| x.d.attributes['ID'] },
+              contexts.flat_map { |x| _premises(x.d, sys) }.uniq, nil, [message], configuration:)
+    end
+
+    # One heating_with_terminal_cooling configuration: heating deliveries of one variant and the PTAC
+    # deliveries on the same premises. Each half gets the single-delivery checks (reject rows, absent
+    # and guards) through TERMINAL_COOLING_HALVES; any failure blocks the configuration.
+    # @param heating [Array<Array(Context, String)>] heating Contexts with their variant
+    # @param cooling [Array<Context>]
+    def _terminal_cooling_result(sys, heating, cooling)
+      variant = heating.first.last
+      heaters = heating.map(&:first)
       configuration = TERMINAL_COOLING_CONFIGURATIONS[variant]
-      delivery_ids = [hx.d, cx.d].map { |el| el.attributes['ID'] }
-      ids = delivery_ids + [hx.hs, hx.cs, cx.hs, cx.cs, hx.hp].compact.map { |el| el.attributes['ID'] }
-      premises = _premises(hx.d, sys)
+      delivery_ids = (heaters + cooling).map { |x| x.d.attributes['ID'] }
+      # Heating deliveries first (planner reads record_ids.first), then PTAC deliveries, then sources and plants.
+      ids = delivery_ids + ((heaters + cooling).flat_map { |x| [x.hs, x.cs] } + heaters.map(&:hp)).compact.map { |el| el.attributes['ID'] }
+      premises = (heaters + cooling).flat_map { |x| _premises(x.d, sys) }.uniq
       sys_id = sys.attributes['ID']
       fail_with = lambda do |status, messages, label = configuration|
-        [_result(status, sys_id, ids, premises, nil, messages, configuration: label), delivery_ids]
+        _result(status, sys_id, ids, premises, nil, messages, configuration: label)
       end
-      halves = [[hx, TERMINAL_COOLING_HALVES[variant], 'heating'], [cx, TERMINAL_COOLING_HALVES[:cooling], 'cooling']]
+      halves = heaters.map { |x| [x, TERMINAL_COOLING_HALVES[variant], 'heating'] } +
+               cooling.map { |x| [x, TERMINAL_COOLING_HALVES[:cooling], 'cooling'] }
 
       # The single-delivery checks, in _select_delivery's order: reject rows, conflicts from plants
       # they resolve lazily, then absent and guards.
@@ -808,7 +931,7 @@ module BOSS
         rows = _reject_rows(x, half[:supersedes])
         [x, role, rows] unless rows.empty?
       end
-      lazy = (hx.conflicts + cx.conflicts).uniq
+      lazy = halves.flat_map { |x, _, _| x.conflicts }.uniq
       return fail_with.call(:conflicting_input, lazy) unless lazy.empty?
 
       unless rejects.empty?
@@ -821,15 +944,13 @@ module BOSS
         end
         return fail_with.call(:conflicting_input, messages) if rejects.any? { |_, _, rows| rows.length > 1 }
 
-        # The heating half's row when it rejects, else the cooling half's.
+        # The first heating half's row when one rejects, else the first cooling half's.
         return fail_with.call(:not_mappable, messages, rejects.first[2].first)
       end
 
-      order = ->(list) { list.sort_by { |p| [p[:type], p[:id]] } }
-      failures = []
-      failures << 'Missing LinkedPremises on Delivery or HVACSystem' if premises.empty?
-      failures << 'Heating and cooling deliveries must serve the same premises' if order.call(premises) != order.call(_premises(cx.d, sys))
-      halves.each { |x, half, _| failures += _rule_failures(half, x).map { |f| "#{x.d.attributes['ID']}: #{f}" } }
+      failures = halves.flat_map { |x, half, _| _rule_failures(half, x).map { |f| "#{x.d.attributes['ID']}: #{f}" } }
+      fuels = variant == 'hot_water_baseboard' ? heaters.map { |x| x.boiler_fuel_check.first }.compact.uniq : []
+      failures << "Heating deliveries #{heaters.map { |x| x.d.attributes['ID'] }.join(', ')} use different boiler fuels: #{fuels.join(', ')}" if fuels.length > 1
       return fail_with.call(:conflicting_input, failures) unless failures.empty?
 
       # Other :check failures (the hot-water boiler's fuel) keep their own status.
@@ -837,17 +958,21 @@ module BOSS
       return fail_with.call(status, [message], label || configuration) if status
 
       arguments = { 'heating_source' => variant }
-      arguments['boiler_fuel'] = hx.boiler_fuel_check.first if variant == 'hot_water_baseboard'
+      arguments['boiler_fuel'] = fuels.first if variant == 'hot_water_baseboard'
       quantity = ->(record) { Context.texts(record, 'Quantity').first || '1' }
-      messages = ["Source inventory kept as recorded: #{hx.hs.attributes['ID']} quantity #{quantity.call(hx.hs)}, " \
-                  "#{cx.cs.attributes['ID']} quantity #{quantity.call(cx.cs)}. Generated: one PTAC per model zone in scope."]
-      absent = _absent_pair_reference_message(hx, cx)
+      sources = (heaters.map(&:hs) + cooling.map(&:cs)).uniq { |s| s.attributes['ID'] }
+      messages = ["Source inventory kept as recorded: #{sources.map { |s| "#{s.attributes['ID']} quantity #{quantity.call(s)}" }.join(', ')}. " \
+                  'Generated: one PTAC per model zone in scope.']
+      if delivery_ids.length > 2
+        messages << "Heating deliveries #{heaters.map { |x| x.d.attributes['ID'] }.join(', ')} and PTAC deliveries " \
+                    "#{cooling.map { |x| x.d.attributes['ID'] }.join(', ')} serve the same premises together, so they are one configuration."
+      end
+      absent = _absent_pair_reference_message(heaters, cooling)
       return fail_with.call(:missing_input, [absent]) if absent && !@allow_approximations
 
       messages << absent if absent
-      [_result(:match, sys_id, ids, premises, [:delivery_pair, *delivery_ids], messages,
-               configuration:, measure: TERMINAL_COOLING_MEASURE, measure_arguments: arguments, basis: absent && :policy),
-       delivery_ids]
+      _result(:match, sys_id, ids, premises, [:delivery_pair, *delivery_ids], messages,
+              configuration:, measure: TERMINAL_COOLING_MEASURE, measure_arguments: arguments, basis: absent && :policy)
     end
 
     # Mapping doc line 38 requires both references on every delivery, including explicit NoCooling /
@@ -855,24 +980,21 @@ module BOSS
     # note, or blocking missing input when approximations are not allowed.
     # @return [String, nil] nil for the explicit form
     def _absent_pair_reference_message(heating, cooling)
-      absent = []
-      if heating.ref_ids(heating.d, 'CoolingSourceID').empty?
-        absent << [heating.d, 'CoolingSourceID', 'no cooling', 'a CoolingSource with NoCooling']
-      end
-      if cooling.ref_ids(cooling.d, 'HeatingSourceID').empty?
-        absent << [cooling.d, 'HeatingSourceID', 'no heating', 'a HeatingSource with NoHeating']
-      end
+      absent = heating.select { |x| x.ref_ids(x.d, 'CoolingSourceID').empty? }
+                      .map { |x| [x.d, 'CoolingSourceID', 'no cooling', 'a CoolingSource with NoCooling'] } +
+               cooling.select { |x| x.ref_ids(x.d, 'HeatingSourceID').empty? }
+                      .map { |x| [x.d, 'HeatingSourceID', 'no heating', 'a HeatingSource with NoHeating'] }
       return nil if absent.empty?
 
       unless @allow_approximations
         return "Missing #{absent.map { |d, ref, _, _| "#{d.attributes['ID']}/#{ref}" }.join(', ')}: mapping doc line 38 requires " \
-               "#{absent.map(&:last).join(' and ')}; BOSS reads a missing reference as none only when approximations are allowed."
+               "#{absent.map(&:last).uniq.join(' and ')}; BOSS reads a missing reference as none only when approximations are allowed."
       end
 
       "#{absent.map { |d, ref, _, _| "Delivery #{d.attributes['ID']} has no #{ref}" }.join(' and ')}; BOSS reads the missing " \
-        "#{absent.length > 1 ? 'references' : 'reference'} as #{absent.map { |a| a[2] }.join(' and ')} for #{TERMINAL_COOLING_MEASURE}. " \
+        "#{absent.length > 1 ? 'references' : 'reference'} as #{absent.map { |a| a[2] }.uniq.join(' and ')} for #{TERMINAL_COOLING_MEASURE}. " \
         'This is BOSS policy: mapping doc line 38 requires an explicit NoCooling/NoHeating source. ' \
-        "Add #{absent.length > 1 ? 'both' : 'one'} to remove this warning."
+        "Add #{{ 1 => 'one', 2 => 'both' }.fetch(absent.length, 'them')} to remove this warning."
     end
 
     ECONOMIZER_ONLY_CHILDREN = ['AirSideEconomizer', 'SupplyAirTemperatureResetControl', 'StaticPressureResetControl'].freeze
@@ -1147,6 +1269,9 @@ module BOSS
       missing << 'Delivery/HeatingSourceID' if x.ref_ids(delivery, 'HeatingSourceID').empty?
       missing << 'Delivery/CoolingSourceID' if x.ref_ids(delivery, 'CoolingSourceID').empty?
       missing << 'LinkedPremises on Delivery or HVACSystem' if premises.empty?
+      # Plant references resolve lazily; resolve them now so a broken one is named, not hidden by "Missing ...".
+      x.hp
+      x.cp
       return _result(:conflicting_input, sys.attributes['ID'], ids, premises, nil, x.conflicts) unless x.conflicts.empty?
       return _result(:missing_input, sys.attributes['ID'], ids, premises, nil, missing.map { |m| "Missing #{m}" }) unless missing.empty?
 
