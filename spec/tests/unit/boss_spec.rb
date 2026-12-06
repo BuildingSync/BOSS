@@ -193,6 +193,28 @@ RSpec.describe BOSS::Boss do
       end
     end
 
+    it 'passes the building type to the planner, so a restaurant ERV becomes a note instead of a failing step' do
+      Dir.mktmpdir do |output_dir|
+        xml = File.join(output_dir, 'restaurant.xml')
+        File.write(xml, File.read(erv_path).gsub('<auc:OccupancyClassification>Office<', '<auc:OccupancyClassification>Food service-Full<'))
+        osw_path = described_class.write_baseline_osw(xml, output_dir, nil, ASHRAE90_1)
+        names = JSON.parse(File.read(osw_path))['steps'].map { |step| step['measure_dir_name'] }
+        expect(names).to include('apply_hvac_topology_to_zone_scope')
+        expect(names).not_to include('upgrade_hvac_exhaust_air_energy_or_heat_recovery', 'modify_existing_heat_recovery')
+        report = JSON.parse(File.read(File.join(output_dir, 'baseline', 'hvac_mapping_report.json')))
+        expect(report['status']).to eq 'topology'
+        expect(report['notes'].map { |n| n['text'] }.join).to include("excludes building type 'FullServiceRestaurant'")
+      end
+    end
+
+    it 'plans without a building type when the reader cannot determine one' do
+      reader = instance_double(BOSS::BuildingSyncReader)
+      allow(reader).to receive(:get_building_type_and_bar_division_method).and_raise(NoMethodError, "undefined method 'to_sym' for nil")
+      expect(described_class.send(:baseline_building_type, reader)).to be_nil
+      allow(reader).to receive(:get_building_type_and_bar_division_method).and_return([{ standards_building_type: {} }])
+      expect(described_class.send(:baseline_building_type, reader)).to be_nil
+    end
+
     it 'maps --no-allow_approximations on the CLI to allow_approximations: false' do
       require 'boss_cli'
       expect(described_class).to receive(:write_baseline_osw)

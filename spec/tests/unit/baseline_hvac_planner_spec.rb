@@ -10,6 +10,9 @@ require 'rexml/document'
 require 'BOSS/baseline_hvac_planner'
 require 'BOSS/boss_logger'
 require 'BOSS/buildingsync_reader/buildingsync_reader'
+require 'BOSS/constants'
+require 'json'
+require 'openstudio-standards'
 
 RSpec.describe BOSS::BaselineHvacPlanner do
   building = [{ type: 'Building', id: 'B-1' }]
@@ -141,26 +144,50 @@ RSpec.describe BOSS::BaselineHvacPlanner do
             .tap { |r| r.measure_arguments = { 'ventilation_type' => type } }
     end
 
-    it 'appends one ComStock recovery step after sizing' do
+    it 'appends the ComStock recovery step and the latent-0 HRV step after sizing for a heat recovery ventilator' do
       plan = plan_for([rtu.call, rtu.call('D-2'), recovery.call(['D-1']), recovery.call(['D-2'], id: 'O-2')], hvac_systems)
 
       expect(plan.status).to eq(:topology), plan.messages.join("\n")
       expect(plan.steps.map { |step| step[:measure_dir_name] }).to eq(
         ['apply_hvac_topology_to_zone_scope', 'apply_standard_hvac_sizing_and_efficiency',
-         'upgrade_hvac_exhaust_air_energy_or_heat_recovery']
+         'upgrade_hvac_exhaust_air_energy_or_heat_recovery', 'modify_existing_heat_recovery']
       )
-      expect(plan.steps.last[:arguments]).to eq({})
+      expect(plan.steps[-2][:arguments]).to eq({})
+      expect(plan.steps.last).to eq(
+        measure_dir_name: 'modify_existing_heat_recovery',
+        arguments: { target_heat_exchanger_names: '*', effectiveness_metric: 'latent_effectiveness', effectiveness: 0.0 }
+      )
     end
 
-    it 'sets ComStock ERV effectiveness after recovery for an energy recovery ventilator' do
+    it 'leaves an energy recovery ventilator to ComStock with no effectiveness step' do
       plan = plan_for([rtu.call, recovery.call(type: 'Energy recovery ventilator')], hvac_systems)
 
       expect(plan.status).to eq(:topology), plan.messages.join("\n")
-      expect(plan.steps.last(2)).to eq(
-        [{ measure_dir_name: 'upgrade_hvac_exhaust_air_energy_or_heat_recovery', arguments: {} },
-         { measure_dir_name: 'modify_existing_heat_recovery',
-           arguments: { target_heat_exchanger_names: '*', effectiveness_metric: 'comstock_erv' } }]
-      )
+      expect(plan.steps.last).to eq(measure_dir_name: 'upgrade_hvac_exhaust_air_energy_or_heat_recovery', arguments: {})
+    end
+
+    {
+      ['PrimarySchool', 'hvac_packaged_rooftop_heat_pump'] => true,
+      ['PrimarySchool', 'hvac_vav_hw_reheat'] => false,
+      ['MediumOffice', 'hvac_packaged_rooftop_heat_pump'] => false
+    }.each do |(building_type, host), expected|
+      it "#{expected ? 'adds' : 'does not add'} the kitchen and dining note for #{building_type} on #{host}" do
+        host_result = result.call(measure: host, configuration: 'Host', group_key: [:delivery, 'D-1'], record_ids: ['D-1'])
+        rec = recovery.call
+        rec.basis = :policy
+        rec.messages = ['ComStock recovery.']
+        selector = instance_double(BOSS::HvacTopologySelector, select: [host_result, rec])
+        binder = instance_double(BOSS::HvacTargetBinder)
+        allow(binder).to receive(:bind) do |r, **|
+          BOSS::HvacTargetBinder::Binding.new(status: :bound, step: { measure_dir_name: r.measure, arguments: {} }, messages: [])
+        end
+        plan = described_class.new(selector:, binder:, building_type:).plan(hvac_systems, '90.1-2019')
+
+        expect(plan.status).to eq(:topology), plan.messages.join("\n")
+        text = plan.note_entries.map { |n| n[:text] }.join
+        expect(text.include?("the #{building_type} kitchen and dining zones have no audited recovery")).to be expected
+        expect(rec.messages).to eq(['ComStock recovery.'])
+      end
     end
 
     {
@@ -192,7 +219,78 @@ RSpec.describe BOSS::BaselineHvacPlanner do
       expect(plan.status).to eq(:topology), plan.messages.join("\n")
       expect(plan.steps.first[:arguments]).to include(topology_measure: 'hvac_packaged_rooftop_heat_pump',
                                                       topology_arguments_json: '{"supplemental_heating_fuel":"NaturalGas"}')
-      expect(plan.steps.last[:measure_dir_name]).to eq('modify_existing_heat_recovery')
+      expect(plan.steps.last[:measure_dir_name]).to eq('upgrade_hvac_exhaust_air_energy_or_heat_recovery')
+    end
+
+    ['FullServiceRestaurant', 'RSD'].each do |building_type|
+      it "keeps topology with a WARN note and no recovery steps for a #{building_type} ERV" do
+        path = File.expand_path('../../files/v2.7.0/Example_ASHRAE_L2_Report_l200_erv.xml', __dir__)
+        doc = REXML::Document.new(File.read(path), ignore_whitespace_nodes: :all)
+        reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+        plan = described_class.new(building_type:).plan(reader.get_hvac_systems_xml, reader.get_standard_template)
+
+        expect(plan.status).to eq(:topology), plan.messages.join("\n")
+        expect(plan.steps.map { |s| s[:measure_dir_name] }).not_to include('upgrade_hvac_exhaust_air_energy_or_heat_recovery',
+                                                                           'modify_existing_heat_recovery')
+        expect(plan.note_entries.map { |n| n.slice(:level, :basis, :applied) }).to eq([{ level: :warn, basis: :policy, applied: true }])
+        expect(plan.note_entries.first[:text]).to include("excludes building type '#{building_type}'")
+      end
+    end
+
+    it 'keeps a restaurant ERV that covers only some deliveries on topology, since nothing is built' do
+      results = [rtu.call, rtu.call('D-2'), recovery.call(type: 'Energy recovery ventilator')]
+      results.last.tap do |r|
+        r.status = :not_mappable
+        r.measure = nil
+        r.blocking = false
+        r.basis = :policy
+        r.messages = ["Not modeled: ComStock's recovery measure excludes building type 'FullServiceRestaurant'."]
+      end
+      plan = plan_for(results, hvac_systems)
+
+      expect(plan.status).to eq(:topology), plan.messages.join("\n")
+      expect(plan.steps.map { |s| s[:measure_dir_name] }).not_to include('upgrade_hvac_exhaust_air_energy_or_heat_recovery')
+    end
+
+    it 'keeps the ERV fixture with DemandControlVentilation true on topology, naming DCV in the WARN note' do
+      path = File.expand_path('../../files/v2.7.0/Example_ASHRAE_L2_Report_l200_erv.xml', __dir__)
+      text = File.read(path)
+      expect(text).to include('<auc:DemandControlVentilation>false</auc:DemandControlVentilation>')
+      doc = REXML::Document.new(text.sub('<auc:DemandControlVentilation>false<', '<auc:DemandControlVentilation>true<'),
+                                ignore_whitespace_nodes: :all)
+      reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+      plan = described_class.new.plan(reader.get_hvac_systems_xml, reader.get_standard_template)
+
+      expect(plan.status).to eq(:topology), plan.messages.join("\n")
+      expect(plan.note_entries.map { |n| n.slice(:level, :basis, :applied) }).to eq([{ level: :warn, basis: :policy, applied: true }])
+      expect(plan.note_entries.first[:text]).to include('Not transferred: MV/DemandControlVentilation')
+    end
+
+    # create_bar names zones after the space types get_space_types_from_building_type returns with
+    # whole_building: true (create_bar.rb), and ComStock skips loops whose zone names contain Kitchen or
+    # Dining. With whole_building: false, MediumOffice and LargeOffice would also have a Dining type.
+    it 'lists every building type with kitchen or dining zones, apart from the restaurants ComStock excludes' do
+      types = JSON.parse(File.read(BUILDING_TYPES_BY_OCCUPANCY_CLASSIFICATION_PATH)).values.flatten
+                  .map { |entry| entry.dig('standards_building_type', ASHRAE90_1) }.compact.uniq
+      excluded = BOSS::HvacTopologySelector::COMSTOCK_RECOVERY_EXCLUDED_BUILDING_TYPES
+      BOSS::HvacTargetBinder::STANDARDS_TEMPLATES.each do |template|
+        found = types.select do |type|
+          space_types = OpenstudioStandards::CreateTypical.get_space_types_from_building_type(type, template:, whole_building: true)
+          (space_types || {}).keys.any? { |name| name =~ /kitchen|dining/i }
+        end
+        expect((found - excluded).sort).to eq(described_class::KITCHEN_DINING_BUILDING_TYPES.sort), template
+      end
+    end
+
+    it 'falls back for a restaurant ERV when approximations are off' do
+      path = File.expand_path('../../files/v2.7.0/Example_ASHRAE_L2_Report_l200_erv.xml', __dir__)
+      doc = REXML::Document.new(File.read(path), ignore_whitespace_nodes: :all)
+      reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+      plan = described_class.new(building_type: 'FullServiceRestaurant', allow_approximations: false)
+                            .plan(reader.get_hvac_systems_xml, reader.get_standard_template)
+
+      expect(plan.status).to eq(:fallback)
+      expect(plan.messages.join).to match(/row 83/)
     end
 
     ['Example_ASHRAE_L2_Report.xml', 'BuildingEQ-1.0.0.xml'].each do |file_name|
@@ -205,12 +303,15 @@ RSpec.describe BOSS::BaselineHvacPlanner do
       end
     end
 
-    it 'folds the ASHRAE L2 economizer delivery and infers recovery integration' do
+    it 'folds the ASHRAE L2 economizer delivery with a policy note and infers recovery integration' do
       path = File.expand_path('../../files/v2.7.0/Example_ASHRAE_L2_Report.xml', __dir__)
       doc = REXML::Document.new(File.read(path), ignore_whitespace_nodes: :all)
       results = BOSS::HvacTopologySelector.new.select(BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).get_hvac_systems_xml)
 
-      expect(results.map { |r| r.record_ids.first }).not_to include('Delivery-45022140')
+      fold = results.select { |r| r.record_ids.first == 'Delivery-45022140' }
+      expect(fold.length).to eq(1)
+      expect(fold.first).to have_attributes(status: :missing_input, blocking: false, basis: :policy,
+                                            record_ids: ['Delivery-45022140', 'Delivery-45022120'])
       recovery = results.find { |r| r.measure == 'upgrade_hvac_exhaust_air_energy_or_heat_recovery' }
       expect(recovery.status).to eq(:match), recovery.messages.join(' ')
       expect(recovery.record_ids.drop(1)).to eq(['Delivery-45022120'])
@@ -265,7 +366,7 @@ RSpec.describe BOSS::BaselineHvacPlanner do
       plan = described_class.new.plan(reader.get_hvac_systems_xml, reader.get_standard_template)
 
       expect(plan.status).to eq(:topology), plan.messages.join("\n")
-      expect(plan.steps.last[:measure_dir_name]).to eq('modify_existing_heat_recovery')
+      expect(plan.steps.last[:measure_dir_name]).to eq('upgrade_hvac_exhaust_air_energy_or_heat_recovery')
       expect(plan.note_entries.map { |n| n.slice(:level, :basis, :applied) })
         .to eq([{ level: :warn, basis: :policy, applied: true }, { level: :info, basis: :doc, applied: true }])
       expect(plan.note_entries.last[:text]).to include('(integrated, doc; O-INT, Delivery-45022120)')
