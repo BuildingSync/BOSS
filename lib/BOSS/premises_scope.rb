@@ -15,6 +15,9 @@ module BOSS
   # This is the single seam for premises scope: the modeled-building helper (fix-plan item 4) that
   # replaces the document-wide //Building lookups below goes here, not into its callers.
   module PremisesScope
+    # Premise types that cover a whole building (as HvacTargetBinder::WHOLE_BUILDING_PREMISES binds them).
+    WHOLE_BUILDING_TYPES = ['Building', 'Site', 'Facility'].freeze
+
     # @return [Array<Hash>] premises, or one Building premise when Section links cover the building
     def self.normalize(premises, document)
       linked_buildings = premises.select { |premise| premise[:type] == 'Building' }
@@ -67,6 +70,36 @@ module BOSS
       premise[:type] == 'Section' &&
         REXML::XPath.first(document, "//*[local-name()='Section'][@ID='#{premise[:id]}']/*[local-name()='SectionType']")&.text ==
           'Whole building'
+    end
+
+    # Whether two scopes can share zones: they link the same premise, or one links a whole-building
+    # premise (a Building, its 'Whole building' Section, or a Site or Facility, which the binder also
+    # binds to every model zone; HvacTargetBinder::WHOLE_BUILDING_PREMISES) and the other links
+    # anything in that building. A Site, a Facility, or a premise whose building cannot be found is
+    # taken to share every building.
+    # @param first [Array<Hash>] premises, as from key
+    # @param second [Array<Hash>]
+    def self.overlap?(first, second, document)
+      return true if first.any? { |premise| second.include?(premise) }
+
+      whole = ->(premise) { WHOLE_BUILDING_TYPES.include?(premise[:type]) || whole_building_section?(premise, document) }
+      [[first, second], [second, first]].any? do |wide, other|
+        wide.select(&whole).any? do |premise|
+          building = building_id(premise, document)
+          other.any? { |part| (part_building = building_id(part, document)).nil? || building.nil? || part_building == building }
+        end
+      end
+    end
+
+    # @return [String, nil] the ID of the Building a premise is or lies in; nil for a Site or Facility
+    #   (they can span buildings) and for a premise whose Building is not in the document
+    def self.building_id(premise, document)
+      return nil if ['Site', 'Facility'].include?(premise[:type])
+      if premise[:type] == 'Building'
+        return REXML::XPath.first(document, "//*[local-name()='Building'][@ID='#{premise[:id]}']") ? premise[:id] : nil
+      end
+
+      REXML::XPath.first(document, "//*[local-name()='Building'][.//*[@ID='#{premise[:id]}']]")&.attributes&.[]('ID')
     end
   end
 end

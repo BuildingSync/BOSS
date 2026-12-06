@@ -151,28 +151,33 @@ RSpec.describe 'Central furnace with cooling-only PTAC' do
       end
     end
 
-    # With the fixture's NoCooling source, a radiant floor or 4-pipe fan coil also fires the generic
-    # heating-only row, which pairing does not supersede.
-    paired_row = [:not_mappable, 'Heating-only or cooling-only paired system']
+    # The same outcome in the explicit form and the absent form. With a NoCooling source, a radiant
+    # floor or 4-pipe fan coil also fires the generic heating-only row; the pair names the extra
+    # mechanism instead, as the absent form does.
+    extra = [:conflicting_input, nil]
     {
-      'radiant' => [nil, 'Radiant', 'Radiant floor or ceiling', paired_row, '(heating delivery Delivery-44989380)'],
-      'other equipment' => [nil, 'Other', nil, [:conflicting_input, nil], 'Delivery-44989380: Z/Other must be absent'],
-      'a radiator' => [nil, 'Radiant', 'Radiator', [:conflicting_input, nil], 'Delivery-44989380: Z/Radiant must be absent'],
-      'a 4-pipe fan coil' => [nil, 'FanBased', 'Fan coil 4 pipe', paired_row, '(heating delivery Delivery-44989380)'],
+      'radiant' => [nil, 'Radiant', 'Radiant floor or ceiling', extra, 'Delivery-44989380: Z/Radiant must be absent'],
+      'other equipment' => [nil, 'Other', nil, extra, 'Delivery-44989380: Z/Other must be absent'],
+      'a radiator' => [nil, 'Radiant', 'Radiator', extra, 'Delivery-44989380: Z/Radiant must be absent'],
+      'a 4-pipe fan coil' => [nil, 'FanBased', 'Fan coil 4 pipe', extra, 'Delivery-44989380: Z/FanBased/FanBasedDistributionType must be absent'],
       'a mini-split fan coil' => [nil, 'FanBased', 'Mini-split', [:not_mappable, 'Split / mini-split / multi-split heat pump'],
                                   '(heating delivery Delivery-44989380)'],
       'a 2-pipe fan coil on hot water' => ['Natural gas', 'FanBased', 'Fan coil 2 pipe', [:not_mappable, 'Two-pipe / changeover fan coil'],
                                            '(heating delivery Delivery-44989380)'],
-      'radiant on hot water' => ['Natural gas', 'Radiant', 'Radiant floor or ceiling', paired_row, '(heating delivery Delivery-44989380)']
+      'radiant on hot water' => ['Natural gas', 'Radiant', 'Radiant floor or ceiling', extra, 'Delivery-44989380: Z/Radiant must be absent']
     }.each do |label, (fuel, name, type, (status, row), message)|
-      it "does not pair a baseboard delivery that also has #{label}" do
-        systems = hvac_systems(l200_path)
-        swap_heating(systems, fuel)
-        add_mechanism(baseboard_delivery(systems).parent.parent, name, type)
-        result = select(systems).first
-        expect(result.status).to eq status
-        expect(result.configuration).to eq(row) if row
-        expect(result.messages.join(' ')).to include(message)
+      it "does not pair a baseboard delivery that also has #{label}, in either form" do
+        [false, true].each do |absent_refs|
+          systems = hvac_systems(l200_path)
+          swap_heating(systems, fuel)
+          add_mechanism(baseboard_delivery(systems).parent.parent, name, type)
+          absent_form(systems) if absent_refs
+          result = select(systems).first
+          expect(result.status).to eq status
+          expect(result.configuration).to eq(row || 'Electric baseboard with cooling-only PTAC') if fuel.nil?
+          expect(result.configuration).to eq(row) if row
+          expect(result.messages.join(' ')).to include(message)
+        end
       end
     end
 
@@ -217,11 +222,20 @@ RSpec.describe 'Central furnace with cooling-only PTAC' do
       expect(results.first.measure_arguments).to eq('heating_source' => 'hot_water_ptac_coil', 'boiler_fuel' => 'NaturalGas')
     end
 
+    it 'maps a PTAC with a hot water coil as a plain match when approximations are not allowed' do
+      systems = hvac_systems(l200_path)
+      swap_heating(systems, 'Natural gas')
+      hot_water_coil(systems)
+      result = BOSS::HvacTopologySelector.new(allow_approximations: false).select(systems).find { |r| r.status == :match }
+      expect([result.configuration, result.blocking, result.basis]).to eq ['PTAC with hot water coil', nil, nil]
+    end
+
     # boiler_fuel comes from the boiler's PrimaryFuel, else the HeatingSource's; they must agree.
     # [boiler fuel, HeatingSource fuel] => [status, boiler_fuel or configuration override, message]
     supported = 'boiler_fuel supports only Natural gas, Electricity, Fuel oil no 2 or Propane.'
     {
       'Liquid propane' => [['Liquid propane', 'Liquid propane'], [:match, 'Propane', nil]],
+      'Liquid propane on the boiler and Propane on the HeatingSource' => [['Liquid propane', 'Propane'], [:match, 'Propane', nil]],
       'a HeatingSource fuel and no boiler fuel' => [[nil, 'Natural gas'], [:match, 'NaturalGas', nil]],
       'a boiler fuel and no HeatingSource fuel' => [['Fuel oil no 2', nil], [:match, 'FuelOilNo2', nil]],
       'Fuel oil no 1' => [['Fuel oil no 1', 'Fuel oil no 1'],
@@ -507,7 +521,7 @@ RSpec.describe 'Heating with terminal cooling: NoCooling / NoHeating references'
     expect(strict.messages.join("\n")).to include('Delivery-44989380/CoolingSourceID')
   end
 
-  # Critic probe D: an economizer-only delivery with the furnace's HeatingSource and no
+  # An economizer-only delivery with the furnace's HeatingSource and no
   # CoolingSource, as the absent-form furnace delivery has.
   def add_economizer_delivery(systems)
     economizer = '<Delivery ID="D-ECON"><DeliveryType><ZoneEquipment><FanBased><AirSideEconomizer ID="ECON-1">' \
@@ -607,8 +621,10 @@ module PairingCardinalityBuilder
       "</CoolingSources><Deliveries>#{deliveries.join}</Deliveries></HeatingAndCoolingSystems>#{prem(*premises)}</HVACSystem>"
   end
 
-  def facility(*systems)
+  # whole: adds Section S-W, the building's 'Whole building' Section.
+  def facility(*systems, whole: false)
     sections = ['S-A', 'S-B'].map { |id| "<Section ID=\"#{id}\"><SectionType>Space function</SectionType><FloorAreas/></Section>" }
+    sections << '<Section ID="S-W"><SectionType>Whole building</SectionType><FloorAreas/></Section>' if whole
     xml = '<BuildingSync><Facilities><Facility ID="F-1"><Sites><Site ID="Site-1"><Buildings><Building ID="B-1">' \
           "<Sections>#{sections.join}</Sections></Building></Buildings></Site></Sites><Systems><HVACSystems>#{systems.join}" \
           '</HVACSystems></Systems></Facility></Facilities></BuildingSync>'
@@ -717,6 +733,73 @@ RSpec.describe 'Heating with terminal cooling: pairing cardinality' do
   end
 
   {
+    'a Section pair and a Building pair' => [
+      lambda { |b|
+        [b.baseboard('D-B1', 'HS-E1', ['Section', 'S-A']), b.ptac('D-P1', 'CS-P1', ['Section', 'S-A']),
+         b.baseboard('D-B2', 'HS-E2', ['Building', 'B-1']), b.ptac('D-P2', 'CS-P2', ['Building', 'B-1'])]
+      },
+      'D-B1 with D-P1 (Section S-A); D-B2 with D-P2 (Building B-1)'
+    ],
+    'a Section pair and a pair on two Sections that include it' => [
+      lambda { |b|
+        [b.baseboard('D-B1', 'HS-E1', ['Section', 'S-A']), b.ptac('D-P1', 'CS-P1', ['Section', 'S-A']),
+         b.baseboard('D-B2', 'HS-E2', ['Section', 'S-A'], ['Section', 'S-B']), b.ptac('D-P2', 'CS-P2', ['Section', 'S-A'], ['Section', 'S-B'])]
+      },
+      'D-B1 with D-P1 (Section S-A); D-B2 with D-P2 (Building B-1)'
+    ],
+    'a Site pair and a Facility pair' => [
+      lambda { |b|
+        [b.baseboard('D-B1', 'HS-E1', ['Site', 'Site-1']), b.ptac('D-P1', 'CS-P1', ['Site', 'Site-1']),
+         b.baseboard('D-B2', 'HS-E2', ['Facility', 'F-1']), b.ptac('D-P2', 'CS-P2', ['Facility', 'F-1'])]
+      },
+      'D-B1 with D-P1 (Site Site-1); D-B2 with D-P2 (Facility F-1)'
+    ],
+    'a Building pair and a pair on a Building that is not in the file' => [
+      lambda { |b|
+        [b.baseboard('D-B1', 'HS-E1', ['Building', 'B-1']), b.ptac('D-P1', 'CS-P1', ['Building', 'B-1']),
+         b.baseboard('D-B2', 'HS-E2', ['Building', 'B-X']), b.ptac('D-P2', 'CS-P2', ['Building', 'B-X'])]
+      },
+      'D-B1 with D-P1 (Building B-1); D-B2 with D-P2 (Building B-X)'
+    ]
+  }.each do |label, (deliveries, named)|
+    it "blocks #{label} on overlapping premises in both modes, since two configurations cannot serve the same zones" do
+      [true, false].each do |allow|
+        systems = facility(system('H-1', [electric('HS-E1'), electric('HS-E2'), ptac_source('CS-P1'), ptac_source('CS-P2')], deliveries.call(self)))
+        results = select(systems, allow_approximations: allow)
+        expect(results.map { |r| [r.status, r.configuration, r.blocking, r.record_ids] })
+          .to eq [[:conflicting_input, electric_baseboard, nil, ['D-B1', 'D-P1', 'D-B2', 'D-P2']]]
+        expect(results.first.messages).to eq ["Pairing heating-only and cooling-only PTAC deliveries: the pairs #{named} serve overlapping " \
+                                              'premises, and two hvac_heating_with_terminal_cooling configurations cannot serve the same ' \
+                                              'zones (mapping doc line 98). Combine the deliveries that serve the same zones, or link each ' \
+                                              'pair to premises distinct from the other pairs.']
+        expect(plan(systems, allow_approximations: allow).status).to eq :fallback
+      end
+    end
+  end
+
+  it "does not union heating deliveries when one links the 'Whole building' Section" do
+    systems = facility(system('H-1', [electric('HS-E'), ptac_source('CS-P')],
+                              [baseboard('D-B1', 'HS-E', ['Section', 'S-W']), baseboard('D-B2', 'HS-E', sa, sb), ptac('D-P', 'CS-P')]),
+                       whole: true)
+    results = select(systems)
+    expect(results.map { |r| [r.status, r.configuration, r.record_ids] }).to eq [[:conflicting_input, electric_baseboard, ['D-B1', 'D-B2', 'D-P']]]
+    expect(results.first.messages.first).to include('BOSS cannot tell which heating delivery goes with which PTAC delivery')
+  end
+
+  it 'blocks a hot-water union whose HeatingSources give one fuel-less boiler plant different fuels' do
+    fueled = ->(id, fuel) { hot_water(id, 'HP-1').sub('</HeatingSource>', "<PrimaryFuel>#{fuel}</PrimaryFuel></HeatingSource>") }
+    systems = facility(system('H-1', [fueled.call('HS-W1', 'Natural gas'), fueled.call('HS-W2', 'Propane'), ptac_source('CS-P')],
+                              [baseboard('D-B1', 'HS-W1', sa), baseboard('D-B2', 'HS-W2', sb), ptac('D-P', 'CS-P')],
+                              plant_xml: plants('HP-1').sub('<PrimaryFuel>Natural gas</PrimaryFuel>', '')))
+    results = select(systems)
+    expect(results.map { |r| [r.status, r.configuration, r.blocking] }).to eq [[:conflicting_input, hot_water_baseboard, nil]]
+    expect(results.first.messages).to eq ['Pairing heating-only and cooling-only PTAC deliveries: heating deliveries D-B1, D-B2 use ' \
+                                          "different boiler fuels (HeatingSource HS-W1 'Natural gas', HeatingSource HS-W2 'Propane'); " \
+                                          'hvac_heating_with_terminal_cooling builds one boiler loop with one boiler_fuel. Use one ' \
+                                          'PrimaryFuel for the boiler plant and its HeatingSources.']
+  end
+
+  {
     'two baseboards that both inherit the building' => [
       ->(b) { [b.electric('HS-E'), b.ptac_source('CS-P')] },
       ->(b) { [b.baseboard('D-B1', 'HS-E'), b.baseboard('D-B2', 'HS-E'), b.ptac('D-P', 'CS-P')] },
@@ -725,7 +808,7 @@ RSpec.describe 'Heating with terminal cooling: pairing cardinality' do
     'a furnace and a baseboard on the same premises' => [
       ->(b) { [b.electric('HS-E'), b.furnace('HS-F'), b.ptac_source('CS-P')] },
       ->(b) { [b.central('D-F', 'HS-F'), b.baseboard('D-B', 'HS-E'), b.ptac('D-P', 'CS-P')] },
-      'Heating with cooling-only PTAC', 'heating D-F (Building B-1), D-B (Building B-1); cooling-only PTAC D-P (Building B-1)'
+      'Central furnace with cooling-only PTAC', 'heating D-F (Building B-1), D-B (Building B-1); cooling-only PTAC D-P (Building B-1)'
     ]
   }.each do |label, (sources, deliveries, configuration, named)|
     it "blocks #{label}, since BOSS cannot tell which delivery pairs with the PTAC" do
@@ -857,6 +940,27 @@ RSpec.describe 'Heating with terminal cooling: pairing failure reasons' do
     expect(by_id(results, 'D-P').messages).to eq [ptac_row, "#{pairing}: D-P is a cooling-only PTAC delivery on Building B-1. #{cooling_rule}, " \
                                                             'and H-1 has no other usable heating-only delivery on those premises ' \
                                                             '(D-B has its own conflict; see its reason).']
+  end
+
+  it 'notes a partner whose NoHeating or NoCooling reference is broken' do
+    broken_ptac = ptac('D-P', 'CS-P').sub('HS-NH', 'HS-MISSING')
+    results = select(facility(system('H-1', [electric('HS-E'), ptac_source('CS-P')], [baseboard('D-B', 'HS-E'), broken_ptac])))
+    expect(by_id(results, 'D-P').messages).to eq ["D-P/HeatingSourceID 'HS-MISSING' does not resolve to a heating_source"]
+    expect(by_id(results, 'D-B').messages.last).to end_with('on those premises (D-P has its own conflict; see its reason).')
+
+    broken_baseboard = baseboard('D-B', 'HS-E').sub('CS-NC', 'CS-MISSING')
+    results = select(facility(system('H-1', [electric('HS-E'), ptac_source('CS-P')], [broken_baseboard, ptac('D-P', 'CS-P')])))
+    expect(by_id(results, 'D-B').messages).to eq ["D-B/CoolingSourceID 'CS-MISSING' does not resolve to a cooling_source"]
+    expect(by_id(results, 'D-P').messages.last).to end_with('on those premises (D-B has its own conflict; see its reason).')
+  end
+
+  it 'does not name pairs blocked as a whole as already paired' do
+    results = select(facility(system('H-1', [hot_water('HS-1', 'HP-1'), hot_water('HS-2', 'HP-2'), ptac_source('CS-P')],
+                                     [baseboard('D-B1', 'HS-1', ['Section', 'S-A']), ptac('D-P1', 'CS-P', ['Section', 'S-A']),
+                                      baseboard('D-B2', 'HS-2', ['Section', 'S-B']), ptac('D-P2', 'CS-P', ['Section', 'S-B']),
+                                      baseboard('D-B3', 'HS-1')], plant_xml: plants('HP-1', 'HP-2'))))
+    expect(results.map(&:status)).to eq [:conflicting_input, :not_mappable]
+    expect(by_id(results, 'D-B3').messages.last).to end_with('has no other usable cooling-only PTAC delivery on those premises.')
   end
 
   it 'names the existing pair when a heating delivery is left over beside it' do

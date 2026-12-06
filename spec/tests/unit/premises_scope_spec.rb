@@ -75,6 +75,21 @@ RSpec.describe BOSS::PremisesScope do
     end
   end
 
+  describe '.overlap?' do
+    it 'finds a shared premise, or a building beside anything in it, but not distinct parts or another building' do
+      doc = document(whole: true, second_building: true)
+      b2 = premise('Building', 'B-2')
+      pairs = [[[sa], [sa, sb]], [[building], [sb]], [[sw], [sa]], [[sa], [sb]], [[building], [b2]], [[sb], [b2]]]
+      expect(pairs.map { |first, second| described_class.overlap?(first, second, doc) }).to eq [true, true, true, false, false, false]
+    end
+
+    it 'treats a Site, a Facility, or a Building that is not in the file as sharing every building' do
+      doc = document
+      wide = [premise('Site', 'Site-1'), premise('Facility', 'F-1'), premise('Building', 'B-X')]
+      expect(wide.map { |p| described_class.overlap?([p], [sa], doc) }).to eq [true, true, true]
+    end
+  end
+
   it "recognizes a 'Whole building' Section" do
     doc = document(whole: true)
     expect([sw, sa, building].map { |p| described_class.whole_building_section?(p, doc) }).to eq [true, false, false]
