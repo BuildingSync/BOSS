@@ -64,7 +64,7 @@ RSpec.describe 'Central furnace with cooling-only PTAC' do
     element(systems, 'Delivery-44989380').elements['.//*[local-name()="AirDeliveryType"]'].text = 'Local fan'
     result = select(systems).first
     expect(result.status).to eq :conflicting_input
-    expect(result.messages).to include('Guard failed: A/AirDeliveryType')
+    expect(result.messages).to include('Delivery-44989380: Guard failed: A/AirDeliveryType')
   end
 
   describe 'baseboard and hot-water coil variants' do
@@ -120,6 +120,50 @@ RSpec.describe 'Central furnace with cooling-only PTAC' do
       expect(result.measure_arguments).to eq('heating_source' => 'electric_baseboard')
     end
 
+    # Adds a second mechanism to the baseboard delivery's ZoneEquipment.
+    def add_mechanism(zone, name, type = nil)
+      if name == 'FanBased'
+        fan = REXML::Element.new('auc:FanBased')
+        child(child(child(fan, 'FanBasedDistributionType'), 'FanCoil'), 'FanCoilType', type)
+        zone.insert_before(zone.elements.to_a.first, fan)
+      else
+        mechanism = child(zone, name)
+        child(mechanism, 'RadiantType', type) if type
+      end
+    end
+
+    {
+      'radiant' => [nil, 'Radiant', 'Radiant floor or ceiling', [:conflicting_input, nil], 'Delivery-44989380: Z/Radiant must be absent'],
+      'other equipment' => [nil, 'Other', nil, [:conflicting_input, nil], 'Delivery-44989380: Z/Other must be absent'],
+      'a 4-pipe fan coil' => [nil, 'FanBased', 'Fan coil 4 pipe', [:conflicting_input, nil],
+                              'Delivery-44989380: Z/FanBased/FanBasedDistributionType must be absent'],
+      'a mini-split fan coil' => [nil, 'FanBased', 'Mini-split', [:not_mappable, 'Split / mini-split / multi-split heat pump'],
+                                  '(heating delivery Delivery-44989380)'],
+      'a 2-pipe fan coil on hot water' => ['Natural gas', 'FanBased', 'Fan coil 2 pipe', [:not_mappable, 'Two-pipe / changeover fan coil'],
+                                           '(heating delivery Delivery-44989380)'],
+      'radiant on hot water' => ['Natural gas', 'Radiant', 'Radiant floor or ceiling', [:conflicting_input, nil],
+                                 'Delivery-44989380: Z/Radiant must be absent']
+    }.each do |label, (fuel, name, type, (status, row), message)|
+      it "does not pair a baseboard delivery that also has #{label}" do
+        systems = hvac_systems(l200_path)
+        swap_heating(systems, fuel)
+        add_mechanism(baseboard_delivery(systems).parent.parent, name, type)
+        result = select(systems).first
+        expect(result.status).to eq status
+        expect(result.configuration).to eq(row) if row
+        expect(result.messages.join(' ')).to include(message)
+      end
+    end
+
+    it 'fails the HeatingMedium guard on electric baseboard with a steam medium' do
+      systems = hvac_systems(l200_path)
+      swap_heating(systems, nil)
+      baseboard_delivery(systems)
+      element(systems, 'HeatingSource-44989520').elements['*[local-name()="HeatingMedium"]'].text = 'Steam'
+      result = select(systems).first
+      expect([result.status, result.messages]).to eq [:conflicting_input, ['Delivery-44989380: Guard failed: HS/HeatingMedium']]
+    end
+
     it 'maps a PTAC with a hot water coil' do
       systems = hvac_systems(l200_path)
       swap_heating(systems, 'Natural gas')
@@ -161,5 +205,145 @@ RSpec.describe 'Central furnace with cooling-only PTAC' do
         expect(Dir.children(dir)).to be_empty
       end
     end
+  end
+end
+
+RSpec.describe 'Heating with terminal cooling: single-delivery checks on the furnace and PTAC halves' do
+  l200_path = File.expand_path('../../files/v2.7.0/l200_hvac/Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml', __dir__)
+
+  def hvac_systems(path)
+    doc = REXML::Document.new(File.read(path), ignore_whitespace_nodes: :all)
+    REXML::XPath.first(doc, "//*[local-name()='HVACSystems']")
+  end
+
+  def element(systems, id) = REXML::XPath.first(systems, ".//*[@ID='#{id}']")
+
+  def central_air(systems) = REXML::XPath.first(element(systems, 'Delivery-44989380'), ".//*[local-name()='CentralAirDistribution']")
+
+  # Sets a CentralAirDistribution child, adding it in schema order when absent.
+  def set_central(systems, name, text)
+    order = ['AirDeliveryType', 'TerminalUnit', 'ReheatSource', 'ReheatControlMethod', 'ReheatPlantID', 'FanBased']
+    cad = central_air(systems)
+    existing = cad.elements["*[local-name()='#{name}']"]
+    return existing.text = text if existing
+
+    later = order[(order.index(name) + 1)..].filter_map { |n| cad.elements["*[local-name()='#{n}']"] }.first
+    el = REXML::Element.new("auc:#{name}")
+    el.text = text
+    later ? cad.insert_before(later, el) : cad.add_element(el)
+  end
+
+  def zoning(systems, text) = REXML::XPath.first(systems, ".//*[local-name()='ZoningSystemType']").text = text
+
+  def ptac_fan_coil(systems, type)
+    fan = REXML::XPath.first(element(systems, 'Delivery-44989400'), ".//*[local-name()='FanBased']")
+    distribution = REXML::Element.new('auc:FanBasedDistributionType')
+    distribution.add_element('auc:FanCoil').add_element('auc:FanCoilType').text = type
+    fan.insert_before(fan.elements.to_a.first, distribution)
+  end
+
+  def pair(systems, **options) = BOSS::HvacTopologySelector.new(**options).select(systems).first
+
+  it 'does not pair a VAV-no-reheat furnace, naming the reject row and both deliveries' do
+    systems = hvac_systems(l200_path)
+    zoning(systems, 'Multi zone')
+    set_central(systems, 'TerminalUnit', 'VAV terminal box not fan powered no reheat')
+    set_central(systems, 'ReheatSource', 'None')
+    result = pair(systems)
+    expect([result.status, result.configuration, result.blocking]).to eq [:not_mappable, 'VAV without terminal reheat', nil]
+    expect(result.record_ids).to include('Delivery-44989380', 'Delivery-44989400')
+    expect(result.messages).to eq ['VAV without terminal reheat: no buildingsync-measures-gem measure for this configuration ' \
+                                   '(heating delivery Delivery-44989380), so it is not paired into Central furnace with cooling-only PTAC.']
+    expect(BOSS::BaselineHvacPlanner.new.plan(systems, '90.1-2019').status).to eq :fallback
+  end
+
+  {
+    'CAV with reheat' => [{ 'TerminalUnit' => 'CAV terminal box with reheat' }, 'Multizone CAV / CAV with terminal reheat'],
+    'underfloor air' => [{ 'AirDeliveryType' => 'Low pressure under floor' }, 'Underfloor air distribution'],
+    'a fan-powered VAV box with local gas reheat' => [{ 'TerminalUnit' => 'VAV terminal box fan powered with reheat',
+                                                        'ReheatSource' => 'Local gas' }, 'Unsupported VAV terminal / reheat pairing']
+  }.each do |label, (values, row)|
+    it "does not pair a furnace with #{label}" do
+      systems = hvac_systems(l200_path)
+      values.each { |name, text| set_central(systems, name, text) }
+      result = pair(systems)
+      expect([result.status, result.configuration]).to eq [:not_mappable, row]
+      expect(result.messages.first).to include('heating delivery Delivery-44989380', 'not paired into')
+    end
+  end
+
+  ['Manually controlled register', 'Powered induction unit', 'VAV terminal box not fan powered with reheat'].each do |terminal|
+    it "fails the TerminalUnit guard for #{terminal}" do
+      systems = hvac_systems(l200_path)
+      set_central(systems, 'TerminalUnit', terminal)
+      result = pair(systems)
+      expect([result.status, result.configuration]).to eq [:conflicting_input, 'Central furnace with cooling-only PTAC']
+      expect(result.messages).to eq ['Delivery-44989380: Guard failed: A/TerminalUnit']
+    end
+  end
+
+  it 'fails the zoning guard for ZoningSystemType Unknown' do
+    systems = hvac_systems(l200_path)
+    zoning(systems, 'Unknown')
+    expect(pair(systems).messages).to eq ['Delivery-44989380: Guard failed: HC/ZoningSystemType']
+  end
+
+  it 'pairs a multi-zone CAV-no-reheat furnace, which the measure builds, as a plain match in both modes' do
+    [true, false].each do |allow|
+      systems = hvac_systems(l200_path)
+      zoning(systems, 'Multi zone')
+      set_central(systems, 'TerminalUnit', 'CAV terminal box no reheat')
+      set_central(systems, 'ReheatSource', 'None')
+      result = pair(systems, allow_approximations: allow)
+      expect([result.status, result.configuration, result.basis]).to eq [:match, 'Central furnace with cooling-only PTAC', nil]
+    end
+  end
+
+  it 'needs one furnace, since the measure builds one shared furnace loop' do
+    systems = hvac_systems(l200_path)
+    quantity = element(systems, 'HeatingSource-44989520').elements['*[local-name()="Quantity"]']
+    quantity.text = '3'
+    result = pair(systems)
+    expect([result.status, result.messages]).to eq [:conflicting_input, ['Delivery-44989380: Guard failed: HS/Quantity']]
+    quantity.parent.delete_element(quantity)
+    expect(pair(systems).status).to eq :match
+  end
+
+  it 'reports a half that fires two reject rows as conflicting' do
+    systems = hvac_systems(l200_path)
+    set_central(systems, 'AirDeliveryType', 'Low pressure under floor')
+    set_central(systems, 'TerminalUnit', 'VAV terminal box fan powered no reheat')
+    result = pair(systems)
+    expect([result.status, result.configuration]).to eq [:conflicting_input, 'Central furnace with cooling-only PTAC']
+    expect(result.messages).to eq ['Delivery Delivery-44989380 matches more than one configuration: ' \
+                                   'VAV without terminal reheat, Underfloor air distribution']
+  end
+
+  it 'does not pair a mini-split PTAC delivery, naming the cooling delivery' do
+    systems = hvac_systems(l200_path)
+    ptac_fan_coil(systems, 'Mini-split')
+    result = pair(systems)
+    expect([result.status, result.configuration]).to eq [:not_mappable, 'Split / mini-split / multi-split heat pump']
+    expect(result.messages.first).to include('(cooling delivery Delivery-44989400)')
+  end
+
+  it "reports the heating half's row, with one message per half, when both halves reject" do
+    systems = hvac_systems(l200_path)
+    set_central(systems, 'TerminalUnit', 'VAV terminal box not fan powered no reheat')
+    ptac_fan_coil(systems, 'Mini-split')
+    result = pair(systems)
+    expect([result.status, result.configuration]).to eq [:not_mappable, 'VAV without terminal reheat']
+    expect(result.messages.length).to eq 2
+    expect(result.messages.last).to start_with('Split / mini-split / multi-split heat pump:')
+    expect(result.messages.last).to include('(cooling delivery Delivery-44989400)')
+  end
+
+  it 'reports a broken plant reference resolved by the reject rows instead of matching' do
+    systems = hvac_systems(l200_path)
+    type = element(systems, 'HeatingSource-44989520').elements['*[local-name()="HeatingSourceType"]']
+    type.add_element('auc:SourceHeatingPlantID', 'IDref' => 'HeatingPlant-missing')
+    result = pair(systems)
+    expect(result.status).to eq :conflicting_input
+    expect(result.messages.join).to include("'HeatingPlant-missing' does not resolve")
   end
 end

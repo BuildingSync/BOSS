@@ -200,6 +200,11 @@ module BOSS
         !z.nil? && ['Convection', 'Radiant', 'Other'].all? { |n| absent(z, n) }
       end
 
+      # Perimeter baseboard zone equipment; other mechanisms in the same delivery are checked as :absent.
+      def baseboard
+        eq(z, 'Convection/ConvectionType', 'Perimeter baseboard')
+      end
+
       def plant_quantities_one(*plants)
         plants.compact.all? do |plant|
           quantity_guard(plant, 'Quantity') && ['Boiler', 'Chiller'].all? { |eq_name| quantity_guard(plant, "#{eq_name}/Quantity") }
@@ -543,6 +548,81 @@ module BOSS
       'electric_baseboard' => 'Electric baseboard with cooling-only PTAC'
     }.freeze
 
+    TERMINAL_COOLING_ALWAYS = ->(_x) { true }
+    TERMINAL_COOLING_ZONE_FAN_ABSENT = ->(x) { x.fan_based_distribution(x.z) ? ['Z/FanBased/FanBasedDistributionType'] : [] }
+    TERMINAL_COOLING_BASEBOARD_ABSENT = lambda { |x|
+      ['Radiant', 'Other'].select { |n| x.exists(x.z, n) }.map { |n| "Z/#{n}" } + TERMINAL_COOLING_ZONE_FAN_ABSENT.call(x)
+    }
+    # The two halves of a heating_with_terminal_cooling pair, shaped like DELIVERY_RULES rows. The
+    # heating halves are listed in the order a heating-only delivery is tried. :required picks the
+    # candidate; :absent and :guards fail the pair as they fail a DELIVERY_RULES match row.
+    # :supersedes names NOT_MAPPABLE_DELIVERY rows that do not reject a half when its lambda is true,
+    # because the measure builds that configuration when paired (doc rows 72 and 74 predate it; the
+    # measures-gem measure README documents it). A superseded row still gives a plain match, so these
+    # pairs do not block with allow_approximations false.
+    TERMINAL_COOLING_HALVES = {
+      'central_gas_furnace' => {
+        required: ->(x) { !x.a.nil? && x.gas_air_furnace },
+        # The measure builds one shared CAV-no-reheat loop; CAV with reheat still rejects.
+        supersedes: { 'Multizone CAV / CAV with terminal reheat' => ->(x) { x.eq(x.a, 'TerminalUnit', 'CAV terminal box no reheat') } },
+        absent: ->(x) { central_air_absent(x) },
+        guards: lambda { |x|
+          [
+            ['A/AirDeliveryType', x.guard(x.a, 'AirDeliveryType', 'Central fan')],
+            ['A/TerminalUnit', x.guard(x.a, 'TerminalUnit', 'CAV terminal box no reheat')],
+            ['A/ReheatSource', x.guard(x.a, 'ReheatSource', 'None')],
+            ['HC/ZoningSystemType', x.guard(x.hc, 'ZoningSystemType', ['Single zone', 'Multi zone'])],
+            ['H/Furnace/FurnaceType', x.guard(x.h, 'Furnace/FurnaceType', FURNACE_TYPES)],
+            # One shared furnace loop is built, so the source must be one furnace.
+            ['HS/Quantity', x.quantity_guard(x.hs, 'Quantity')]
+          ]
+        }
+      },
+      'electric_baseboard' => {
+        required: ->(x) { x.baseboard && x.exists(x.h, 'ElectricResistance') },
+        supersedes: { 'Baseboard / radiator' => TERMINAL_COOLING_ALWAYS },
+        absent: TERMINAL_COOLING_BASEBOARD_ABSENT,
+        guards: lambda { |x|
+          [
+            ['HS/PrimaryFuel', x.guard(x.hs, 'PrimaryFuel', ELECTRIC)],
+            ['HS/HeatingMedium', x.guard(x.hs, 'HeatingMedium', 'Air')]
+          ]
+        }
+      },
+      'hot_water_baseboard' => {
+        required: ->(x) { x.baseboard && !x.hot_water_boiler_fuel.nil? },
+        supersedes: { 'Baseboard / radiator' => TERMINAL_COOLING_ALWAYS },
+        absent: TERMINAL_COOLING_BASEBOARD_ABSENT,
+        guards: ->(x) { [['plant quantities', x.plant_quantities_one(x.hp)]] }
+      },
+      cooling: {
+        required: ->(x) { x.zone_equipment_only && x.ptac_cooling },
+        supersedes: {},
+        absent: TERMINAL_COOLING_ZONE_FAN_ABSENT,
+        guards: lambda { |x|
+          [
+            ['CS/PrimaryFuel', x.guard(x.cs, 'PrimaryFuel', ELECTRIC)],
+            ['CS/CoolingMedium', x.guard(x.cs, 'CoolingMedium', AIR_REFRIGERANT)]
+          ]
+        }
+      }
+    }.freeze
+
+    # A half without its checks would raise NoMethodError in pairing, and a supersedes key that names
+    # no reject row would silently supersede nothing.
+    reject_rows = NOT_MAPPABLE_DELIVERY.map(&:first)
+    unless (TERMINAL_COOLING_HALVES.keys - [:cooling]).sort == TERMINAL_COOLING_CONFIGURATIONS.keys.sort
+      raise ArgumentError, 'TERMINAL_COOLING_HALVES needs one heating half per TERMINAL_COOLING_CONFIGURATIONS key'
+    end
+
+    TERMINAL_COOLING_HALVES.each do |name, half|
+      missing = [:required, :supersedes, :absent, :guards].reject { |key| half.key?(key) }
+      raise ArgumentError, "TERMINAL_COOLING_HALVES '#{name}' needs #{missing.join(', ')}" unless missing.empty?
+
+      unknown = half[:supersedes].keys - reject_rows
+      raise ArgumentError, "TERMINAL_COOLING_HALVES '#{name}' supersedes unknown rows: #{unknown.join(', ')}" unless unknown.empty?
+    end
+
     # @param allow_approximations [Boolean] when false, records BOSS accepts by policy or as an
     #   approximation keep the mapping doc's blocking status (:not_mappable, :missing_input, :mapping_gap)
     # @param building_type [String, nil] the standards building type BOSS passes to create_typical
@@ -631,16 +711,14 @@ module BOSS
     # The heating_with_terminal_cooling variant of a heating-only delivery, or nil.
     def _separate_heating_variant(x)
       return nil if x.hs.nil? || !x.ref_ids(x.d, 'CoolingSourceID').empty?
-      return 'central_gas_furnace' if !x.a.nil? && x.gas_air_furnace
-      return nil unless x.eq(x.z, 'Convection/ConvectionType', 'Perimeter baseboard')
-      return 'electric_baseboard' if x.exists(x.h, 'ElectricResistance')
 
-      'hot_water_baseboard' unless x.hot_water_boiler_fuel.nil?
+      (TERMINAL_COOLING_HALVES.keys - [:cooling]).find { |variant| TERMINAL_COOLING_HALVES[variant][:required].call(x) }
     end
 
     # A heating-only delivery (central gas furnace, or hot-water or electric perimeter baseboard)
     # plus a cooling-only zone-equipment delivery from PTACs, in the same HVACSystem and premises,
-    # is one heating_with_terminal_cooling configuration.
+    # is one heating_with_terminal_cooling configuration. Each half gets the single-delivery checks
+    # (reject rows, absent and guards) through TERMINAL_COOLING_HALVES; any failure blocks the pair.
     # @return [Array(Result, Array<String>), nil] the result and the delivery IDs it covers
     def _heating_with_terminal_cooling(sys, deliveries, index)
       contexts = deliveries.map { |d| Context.new(sys, d, index) }
@@ -648,7 +726,7 @@ module BOSS
 
       heating = contexts.filter_map { |x| (variant = _separate_heating_variant(x)) && [x, variant] }
       cooling = contexts.select do |x|
-        !x.cs.nil? && x.ref_ids(x.d, 'HeatingSourceID').empty? && x.zone_equipment_only && x.ptac_cooling
+        !x.cs.nil? && x.ref_ids(x.d, 'HeatingSourceID').empty? && TERMINAL_COOLING_HALVES[:cooling][:required].call(x)
       end
       return nil unless heating.length == 1 && cooling.length == 1
 
@@ -658,33 +736,41 @@ module BOSS
       delivery_ids = [hx.d, cx.d].map { |el| el.attributes['ID'] }
       ids = delivery_ids + [hx.hs, cx.cs, hx.hp].compact.map { |el| el.attributes['ID'] }
       premises = _premises(hx.d, sys)
+      sys_id = sys.attributes['ID']
+      fail_with = lambda do |status, messages, label = configuration|
+        [_result(status, sys_id, ids, premises, nil, messages, configuration: label), delivery_ids]
+      end
+      halves = [[hx, TERMINAL_COOLING_HALVES[variant], 'heating'], [cx, TERMINAL_COOLING_HALVES[:cooling], 'cooling']]
+
+      # The single-delivery checks, in _select_delivery's order: reject rows, conflicts from plants
+      # they resolve lazily, then absent and guards.
+      rejects = halves.filter_map do |x, half, role|
+        rows = _reject_rows(x, half[:supersedes])
+        [x, role, rows] unless rows.empty?
+      end
+      lazy = (hx.conflicts + cx.conflicts).uniq
+      return fail_with.call(:conflicting_input, lazy) unless lazy.empty?
+
+      unless rejects.empty?
+        messages = rejects.map do |x, role, rows|
+          id = x.d.attributes['ID']
+          next "Delivery #{id} matches more than one configuration: #{rows.join(', ')}" if rows.length > 1
+
+          "#{rows.first}: no buildingsync-measures-gem measure for this configuration (#{role} delivery #{id}), " \
+            "so it is not paired into #{configuration}."
+        end
+        return fail_with.call(:conflicting_input, messages) if rejects.any? { |_, _, rows| rows.length > 1 }
+
+        # The heating half's row when it rejects, else the cooling half's.
+        return fail_with.call(:not_mappable, messages, rejects.first[2].first)
+      end
+
       order = ->(list) { list.sort_by { |p| [p[:type], p[:id]] } }
       failures = []
       failures << 'Missing LinkedPremises on Delivery or HVACSystem' if premises.empty?
       failures << 'Heating and cooling deliveries must serve the same premises' if order.call(premises) != order.call(_premises(cx.d, sys))
-      failures << 'Z/FanBased/FanBasedDistributionType must be absent' if cx.fan_based_distribution(cx.z)
-      guards = [
-        ['CS/PrimaryFuel', cx.guard(cx.cs, 'PrimaryFuel', ELECTRIC)],
-        ['CS/CoolingMedium', cx.guard(cx.cs, 'CoolingMedium', AIR_REFRIGERANT)]
-      ]
-      case variant
-      when 'central_gas_furnace'
-        failures += self.class.central_air_absent(hx).map { |p| "#{p} must be absent" }
-        guards += [
-          ['A/AirDeliveryType', hx.guard(hx.a, 'AirDeliveryType', 'Central fan')],
-          ['A/ReheatSource', hx.guard(hx.a, 'ReheatSource', 'None')],
-          ['H/Furnace/FurnaceType', hx.guard(hx.h, 'Furnace/FurnaceType', FURNACE_TYPES)]
-        ]
-      when 'electric_baseboard'
-        guards << ['HS/PrimaryFuel', hx.guard(hx.hs, 'PrimaryFuel', ELECTRIC)]
-      when 'hot_water_baseboard'
-        guards << ['plant quantities', hx.plant_quantities_one(hx.hp)]
-      end
-      guards.each { |name, ok| failures << "Guard failed: #{name}" unless ok }
-      sys_id = sys.attributes['ID']
-      unless failures.empty?
-        return [_result(:conflicting_input, sys_id, ids, premises, nil, failures, configuration:), delivery_ids]
-      end
+      halves.each { |x, half, _| failures += _rule_failures(half, x).map { |f| "#{x.d.attributes['ID']}: #{f}" } }
+      return fail_with.call(:conflicting_input, failures) unless failures.empty?
 
       arguments = { 'heating_source' => variant }
       arguments['boiler_fuel'] = hx.hot_water_boiler_fuel if variant == 'hot_water_baseboard'
@@ -972,7 +1058,7 @@ module BOSS
       return _result(:missing_input, sys.attributes['ID'], ids, premises, nil, missing.map { |m| "Missing #{m}" }) unless missing.empty?
 
       hits = DELIVERY_RULES.select { |rule| rule[:required].call(x) }
-      not_mappable = NOT_MAPPABLE_DELIVERY.select { |_, test| test.call(x) }.map(&:first)
+      not_mappable = _reject_rows(x)
       return _result(:conflicting_input, sys.attributes['ID'], ids, premises, nil, x.conflicts) unless x.conflicts.empty?
 
       if hits.length + not_mappable.length > 1
@@ -999,8 +1085,7 @@ module BOSS
                        configuration: rule[:configuration], measure: rule[:measure])
       end
 
-      failures = rule[:absent].call(x).map { |p| "#{p} must be absent" } +
-                 rule[:guards].call(x).reject { |_, ok| ok }.map { |name, _| "Guard failed: #{name}" }
+      failures = _rule_failures(rule, x)
       unless failures.empty?
         return _result(:conflicting_input, sys.attributes['ID'], ids, premises, group_key, failures,
                        configuration: rule[:configuration])
@@ -1009,6 +1094,19 @@ module BOSS
       _result(:match, sys.attributes['ID'], ids, premises, group_key, [],
               configuration: rule[:configuration], measure: rule[:measure],
               measure_arguments: rule[:arguments] ? rule[:arguments].call(x) : {})
+    end
+
+    # NOT_MAPPABLE_DELIVERY rows that fire on a Context, minus rows whose supersedes lambda is true.
+    def _reject_rows(context, supersedes = {})
+      NOT_MAPPABLE_DELIVERY.filter_map do |name, test|
+        name if test.call(context) && !supersedes.fetch(name, ->(_x) { false }).call(context)
+      end
+    end
+
+    # Failed :absent and :guards checks of a DELIVERY_RULES match row or a TERMINAL_COOLING_HALVES half.
+    def _rule_failures(rule, context)
+      rule[:absent].call(context).map { |p| "#{p} must be absent" } +
+        rule[:guards].call(context).reject { |_, ok| ok }.map { |name, _| "Guard failed: #{name}" }
     end
 
     def _select_other(sys, other, index, ventilation_links, folded = {})

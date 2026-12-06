@@ -721,5 +721,13 @@ RSpec.describe BOSS::HvacTopologySelector do
       rows = described_class::DELIVERY_RULES.select { |rule| rule[:status] == :match }
       expect(rows.reject { |rule| rule.key?(:absent) && rule.key?(:guards) }).to be_empty
     end
+
+    it 'gives every pairing half its checks, and supersedes only reject rows' do
+      halves = described_class::TERMINAL_COOLING_HALVES
+      # Heating halves in the order a heating-only delivery is tried, then the cooling half.
+      expect(halves.keys).to eq ['central_gas_furnace', 'electric_baseboard', 'hot_water_baseboard', :cooling]
+      expect(halves.values.reject { |half| [:required, :supersedes, :absent, :guards].all? { |key| half.key?(key) } }).to be_empty
+      expect(halves.values.flat_map { |half| half[:supersedes].keys } - described_class::NOT_MAPPABLE_DELIVERY.map(&:first)).to be_empty
+    end
   end
 end
