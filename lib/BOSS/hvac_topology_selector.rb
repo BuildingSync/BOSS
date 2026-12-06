@@ -180,12 +180,52 @@ module BOSS
         nodes(el, 'FanBased/FanBasedDistributionType').any? { |n| !n.elements.to_a.empty? }
       end
 
-      # @return [String, nil] boiler_fuel argument when the source is fed by a hot-water boiler plant
-      def hot_water_boiler_fuel
-        return nil if hp.nil? || !eq(hp, 'Boiler/BoilerType', 'Hot water') || !guard(hs, 'HeatingMedium', 'Hot water')
+      # The source is fed by a hot-water boiler plant; boiler_fuel_check reads its fuel.
+      def hot_water_boiler
+        !hp.nil? && eq(hp, 'Boiler/BoilerType', 'Hot water') && guard(hs, 'HeatingMedium', 'Hot water')
+      end
 
-        fuels = self.class.texts(hp, 'PrimaryFuel')
-        fuels.length == 1 ? BOILER_FUELS[fuels.first] : nil
+      # boiler_fuel for hvac_heating_with_terminal_cooling, from HP/PrimaryFuel, else HS/PrimaryFuel.
+      # Unmapped fuels are fallback reasons, not approximations: doc line 91 forbids a default fuel.
+      # @return [Array(String, nil), Array(nil, Array(Symbol, String, String|nil))] the argument, or
+      #   the failure as [status, message, configuration override]
+      def boiler_fuel_check
+        memo(:boiler_fuel_check) { boiler_fuel_failure || [BOILER_FUELS[boiler_fuel_record.first], nil] }
+      end
+
+      # @return [Array(String, String), Array(nil, nil)] the fuel and the record it was read from
+      def boiler_fuel_record
+        plant = self.class.texts(hp, 'PrimaryFuel').first
+        return [plant, "HeatingPlant #{hp.attributes['ID']}"] if plant
+
+        source = self.class.texts(hs, 'PrimaryFuel').first
+        source ? [source, "HeatingSource #{hs.attributes['ID']}"] : [nil, nil]
+      end
+
+      def boiler_fuel_failure
+        fuel, record = boiler_fuel_record
+        plant_id = hp&.attributes&.[]('ID')
+        source_id = hs&.attributes&.[]('ID')
+        source = self.class.texts(hs, 'PrimaryFuel').first
+        return nil if BOILER_FUELS.key?(fuel) && (source.nil? || source == fuel)
+
+        failure = if fuel.nil?
+                    [:missing_input, "Missing boiler fuel: set PrimaryFuel on HeatingPlant #{plant_id} or HeatingSource #{source_id}. " \
+                                     "#{TERMINAL_COOLING_MEASURE} needs it for boiler_fuel, and BOSS does not assume natural gas."]
+                  elsif source && source != fuel
+                    [:conflicting_input, "Guard failed: HS/PrimaryFuel. HeatingSource #{source_id} PrimaryFuel '#{source}' " \
+                                         "differs from its boiler, HeatingPlant #{plant_id} PrimaryFuel '#{fuel}'."]
+                  elsif ['District steam', 'District hot water'].include?(fuel)
+                    [:not_mappable, "Steam / district / solar-thermal heating: boiler fuel '#{fuel}' (#{record}). District heat is " \
+                                    'not a boiler fuel, and buildingsync-measures-gem has no district-heating measure (mapping doc row 79).',
+                     'Steam / district / solar-thermal heating']
+                  elsif fuel == 'Unknown'
+                    [:missing_input, "Boiler fuel 'Unknown' (#{record}) does not identify a boiler_fuel. Use #{BOILER_FUEL_NAMES}."]
+                  else
+                    [:not_mappable, "Boiler fuel '#{fuel}' (#{record}): #{TERMINAL_COOLING_MEASURE}'s boiler_fuel supports only " \
+                                    "#{BOILER_FUEL_NAMES}."]
+                  end
+        [nil, failure]
       end
 
       def ptac_cooling
@@ -226,15 +266,19 @@ module BOSS
 
     ELECTRIC = 'Electricity'
     # BuildingSync PrimaryFuel => hvac_heating_with_terminal_cooling boiler_fuel
+    # ('Liquid propane' is the same fuel; EnergyPlus has one propane type.)
     BOILER_FUELS = { 'Natural gas' => 'NaturalGas', 'Electricity' => 'Electricity',
-                     'Fuel oil no 2' => 'FuelOilNo2', 'Propane' => 'Propane' }.freeze
+                     'Fuel oil no 2' => 'FuelOilNo2', 'Propane' => 'Propane', 'Liquid propane' => 'Propane' }.freeze
+    BOILER_FUEL_NAMES = 'Natural gas, Electricity, Fuel oil no 2 or Propane'
     AIR_REFRIGERANT = ['Air', 'Refrigerant'].freeze
     FURNACE_TYPES = ['Warm air', 'Other'].freeze
     # HeatPumpBackupSystemFuel => hvac_packaged_rooftop_heat_pump supplemental_heating_fuel
     BACKUP_FUELS = { 'Electricity' => 'Electricity', 'Natural gas' => 'NaturalGas' }.freeze
 
-    # Exact rows and mapping-gap rows. :required, :absent, and :guards take a Context.
-    # :absent and :guards return descriptions of failed checks.
+    # Exact rows and mapping-gap rows. :required, :absent, :guards and the optional :check take a Context.
+    # :absent and :guards return descriptions of failed checks. :check returns nil, or a failure as
+    # [status, message, configuration override]; a :conflicting_input one joins the guard failures,
+    # and any other is reported with its own status once absent and guards pass.
     DELIVERY_RULES = [
       {
         configuration: 'Packaged Terminal Air Conditioner', measure: 'hvac_ptac', status: :match, group: :delivery,
@@ -255,8 +299,9 @@ module BOSS
       {
         configuration: 'PTAC with hot water coil', measure: 'hvac_heating_with_terminal_cooling', status: :match,
         group: :delivery,
-        required: ->(x) { x.zone_equipment_only && x.ptac_cooling && !x.hot_water_boiler_fuel.nil? },
-        arguments: ->(x) { { 'heating_source' => 'hot_water_ptac_coil', 'boiler_fuel' => x.hot_water_boiler_fuel } },
+        required: ->(x) { x.zone_equipment_only && x.ptac_cooling && x.hot_water_boiler },
+        arguments: ->(x) { { 'heating_source' => 'hot_water_ptac_coil', 'boiler_fuel' => x.boiler_fuel_check.first } },
+        check: ->(x) { x.boiler_fuel_check.last },
         absent: ->(x) { x.fan_based_distribution(x.z) ? ['Z/FanBased/FanBasedDistributionType'] : [] },
         guards: lambda { |x|
           [
@@ -566,6 +611,7 @@ module BOSS
     # The two halves of a heating_with_terminal_cooling pair, shaped like DELIVERY_RULES rows. The
     # heating halves are listed in the order a heating-only delivery is tried. :required picks the
     # candidate; :absent and :guards fail the pair as they fail a DELIVERY_RULES match row.
+    # :check is optional, as in DELIVERY_RULES.
     # :supersedes names NOT_MAPPABLE_DELIVERY rows that do not reject a half when its lambda is true,
     # because the measure builds that configuration when paired (doc rows 72-74 predate it; the
     # measures-gem measure README documents it). A superseded row still gives a plain match, so these
@@ -600,10 +646,11 @@ module BOSS
         }
       },
       'hot_water_baseboard' => {
-        required: ->(x) { x.baseboard && !x.hot_water_boiler_fuel.nil? },
+        required: ->(x) { x.baseboard && x.hot_water_boiler },
         supersedes: { 'Baseboard / radiator' => TERMINAL_COOLING_ALWAYS },
         absent: TERMINAL_COOLING_BASEBOARD_ABSENT,
-        guards: ->(x) { [['plant quantities', x.plant_quantities_one(x.hp)]] }
+        guards: ->(x) { [['plant quantities', x.plant_quantities_one(x.hp)]] },
+        check: ->(x) { x.boiler_fuel_check.last }
       },
       cooling: {
         required: ->(x) { x.zone_equipment_only && x.ptac_cooling },
@@ -785,8 +832,12 @@ module BOSS
       halves.each { |x, half, _| failures += _rule_failures(half, x).map { |f| "#{x.d.attributes['ID']}: #{f}" } }
       return fail_with.call(:conflicting_input, failures) unless failures.empty?
 
+      # Other :check failures (the hot-water boiler's fuel) keep their own status.
+      status, message, label = halves.filter_map { |x, half, _| _rule_check(half, x) }.first
+      return fail_with.call(status, [message], label || configuration) if status
+
       arguments = { 'heating_source' => variant }
-      arguments['boiler_fuel'] = hx.hot_water_boiler_fuel if variant == 'hot_water_baseboard'
+      arguments['boiler_fuel'] = hx.boiler_fuel_check.first if variant == 'hot_water_baseboard'
       quantity = ->(record) { Context.texts(record, 'Quantity').first || '1' }
       messages = ["Source inventory kept as recorded: #{hx.hs.attributes['ID']} quantity #{quantity.call(hx.hs)}, " \
                   "#{cx.cs.attributes['ID']} quantity #{quantity.call(cx.cs)}. Generated: one PTAC per model zone in scope."]
@@ -1132,6 +1183,8 @@ module BOSS
         return _result(:conflicting_input, sys.attributes['ID'], ids, premises, group_key, failures,
                        configuration: rule[:configuration])
       end
+      status, message, label = _rule_check(rule, x)
+      return _result(status, sys.attributes['ID'], ids, premises, group_key, [message], configuration: label || rule[:configuration]) if status
 
       _result(:match, sys.attributes['ID'], ids, premises, group_key, [],
               configuration: rule[:configuration], measure: rule[:measure],
@@ -1145,10 +1198,20 @@ module BOSS
       end
     end
 
-    # Failed :absent and :guards checks of a DELIVERY_RULES match row or a TERMINAL_COOLING_HALVES half.
+    # Failed :absent and :guards checks of a DELIVERY_RULES match row or a TERMINAL_COOLING_HALVES half,
+    # plus a :conflicting_input :check failure.
     def _rule_failures(rule, context)
+      check = rule[:check]&.call(context)
       rule[:absent].call(context).map { |p| "#{p} must be absent" } +
-        rule[:guards].call(context).reject { |_, ok| ok }.map { |name, _| "Guard failed: #{name}" }
+        rule[:guards].call(context).reject { |_, ok| ok }.map { |name, _| "Guard failed: #{name}" } +
+        (check&.first == :conflicting_input ? [check[1]] : [])
+    end
+
+    # A :check failure with a status other than :conflicting_input, or nil.
+    # @return [Array(Symbol, String, String|nil), nil] status, message, configuration override
+    def _rule_check(rule, context)
+      check = rule[:check]&.call(context)
+      check unless check.nil? || check.first == :conflicting_input
     end
 
     def _select_other(sys, other, index, ventilation_links, folded = {})

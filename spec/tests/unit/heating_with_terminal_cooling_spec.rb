@@ -92,7 +92,8 @@ RSpec.describe 'Central furnace with cooling-only PTAC' do
     end
 
     # Replaces the furnace with a hot-water boiler plant (fuel given) or electric resistance (fuel nil).
-    def swap_heating(systems, fuel)
+    # plant_fuel: and hs_fuel: set the boiler's and the HeatingSource's PrimaryFuel; nil omits it.
+    def swap_heating(systems, fuel, plant_fuel: fuel, hs_fuel: fuel)
       source = element(systems, 'HeatingSource-44989520')
       type = source.elements['*[local-name()="HeatingSourceType"]']
       type.elements.delete_all('*')
@@ -100,11 +101,12 @@ RSpec.describe 'Central furnace with cooling-only PTAC' do
       if fuel
         child(type, 'SourceHeatingPlantID', nil, 'IDref' => 'HeatingPlant-1')
         medium.text = 'Hot water'
-        source.elements['*[local-name()="PrimaryFuel"]'].text = fuel
+        source_fuel = source.elements['*[local-name()="PrimaryFuel"]']
+        hs_fuel ? source_fuel.text = hs_fuel : source.delete_element(source_fuel)
         sys = element(systems, 'HVACSystemType-44989360')
         plant = child(child(child(REXML::Element.new('auc:Plants'), 'HeatingPlants'), 'HeatingPlant', nil, 'ID' => 'HeatingPlant-1'), 'Boiler')
         child(plant, 'BoilerType', 'Hot water')
-        child(plant.parent, 'PrimaryFuel', fuel)
+        child(plant.parent, 'PrimaryFuel', plant_fuel) if plant_fuel
         sys.insert_before(sys.elements['*[local-name()="HeatingAndCoolingSystems"]'], plant.parent.parent.parent)
       else
         child(type, 'ElectricResistance')
@@ -198,16 +200,78 @@ RSpec.describe 'Central furnace with cooling-only PTAC' do
       end
     end
 
-    it 'maps a PTAC with a hot water coil' do
-      systems = hvac_systems(l200_path)
-      swap_heating(systems, 'Natural gas')
+    # Drops the furnace delivery and heats the PTAC delivery from the swapped HeatingSource.
+    def hot_water_coil(systems)
       element(systems, 'Delivery-44989380').parent.delete_element(element(systems, 'Delivery-44989380'))
       element(systems, 'Delivery-44989400').elements['*[local-name()="HeatingSourceID"]'].add_attribute('IDref', 'HeatingSource-44989520')
       links = element(systems, 'OtherHVACSystemType-44989440').elements['*[local-name()="LinkedDeliveryIDs"]']
       links.delete_element(links.elements['*[@IDref="Delivery-44989380"]'])
+    end
+
+    it 'maps a PTAC with a hot water coil' do
+      systems = hvac_systems(l200_path)
+      swap_heating(systems, 'Natural gas')
+      hot_water_coil(systems)
       results = select(systems).select { |r| r.status == :match }
       expect(results.map(&:configuration)).to eq ['PTAC with hot water coil']
       expect(results.first.measure_arguments).to eq('heating_source' => 'hot_water_ptac_coil', 'boiler_fuel' => 'NaturalGas')
+    end
+
+    # boiler_fuel comes from the boiler's PrimaryFuel, else the HeatingSource's; they must agree.
+    # [boiler fuel, HeatingSource fuel] => [status, boiler_fuel or configuration override, message]
+    supported = 'boiler_fuel supports only Natural gas, Electricity, Fuel oil no 2 or Propane.'
+    {
+      'Liquid propane' => [['Liquid propane', 'Liquid propane'], [:match, 'Propane', nil]],
+      'a HeatingSource fuel and no boiler fuel' => [[nil, 'Natural gas'], [:match, 'NaturalGas', nil]],
+      'a boiler fuel and no HeatingSource fuel' => [['Fuel oil no 2', nil], [:match, 'FuelOilNo2', nil]],
+      'Fuel oil no 1' => [['Fuel oil no 1', 'Fuel oil no 1'],
+                          [:not_mappable, nil, "Boiler fuel 'Fuel oil no 1' (HeatingPlant HeatingPlant-1): " \
+                                               "hvac_heating_with_terminal_cooling's #{supported}"]],
+      'an unsupported HeatingSource-only fuel' => [[nil, 'Fuel oil no 5 and no 6'],
+                                                   [:not_mappable, nil,
+                                                    "Boiler fuel 'Fuel oil no 5 and no 6' (HeatingSource HeatingSource-44989520)"]],
+      'Other' => [['Other', 'Other'], [:not_mappable, nil, "Boiler fuel 'Other' (HeatingPlant HeatingPlant-1)"]],
+      'District steam' => [['District steam', nil],
+                           [:not_mappable, 'Steam / district / solar-thermal heating',
+                            "Steam / district / solar-thermal heating: boiler fuel 'District steam' (HeatingPlant HeatingPlant-1)"]],
+      'Unknown' => [['Unknown', 'Unknown'],
+                    [:missing_input, nil, "Boiler fuel 'Unknown' (HeatingPlant HeatingPlant-1) does not identify a boiler_fuel. " \
+                                          'Use Natural gas, Electricity, Fuel oil no 2 or Propane.']],
+      'no fuel' => [[nil, nil], [:missing_input, nil, 'Missing boiler fuel: set PrimaryFuel on HeatingPlant HeatingPlant-1 or ' \
+                                                      'HeatingSource HeatingSource-44989520.']],
+      'disagreeing fuels' => [['Natural gas', 'Electricity'],
+                              [:conflicting_input, nil, 'Guard failed: HS/PrimaryFuel. HeatingSource HeatingSource-44989520 PrimaryFuel ' \
+                                                        "'Electricity' differs from its boiler, HeatingPlant HeatingPlant-1 PrimaryFuel 'Natural gas'."]]
+    }.each do |label, ((plant_fuel, hs_fuel), (status, value, message))|
+      { 'Hot water baseboard with cooling-only PTAC' => ->(systems) { baseboard_delivery(systems) },
+        'PTAC with hot water coil' => ->(systems) { hot_water_coil(systems) } }.each do |configuration, shape|
+        it "gives #{status} for #{configuration} with #{label}" do
+          systems = hvac_systems(l200_path)
+          swap_heating(systems, 'Natural gas', plant_fuel:, hs_fuel:)
+          instance_exec(systems, &shape)
+          result = select(systems).first
+          expect(result.status).to eq status
+          if status == :match
+            expect([result.configuration, result.measure_arguments['boiler_fuel'], result.basis]).to eq [configuration, value, nil]
+            next
+          end
+
+          expect([result.configuration, result.blocking, result.basis]).to eq [value || configuration, nil, nil]
+          # The pair prefixes conflicts with the heating delivery, as it does guard failures.
+          prefix = status == :conflicting_input && configuration.start_with?('Hot water baseboard') ? 'Delivery-44989380: ' : ''
+          expect(result.messages.length).to eq 1
+          expect(result.messages.first).to start_with("#{prefix}#{message}")
+        end
+      end
+    end
+
+    it 'falls back for a hot-water baseboard pair whose boiler burns Fuel oil no 1, naming the fuel' do
+      systems = hvac_systems(l200_path)
+      swap_heating(systems, 'Fuel oil no 1')
+      baseboard_delivery(systems)
+      plan = BOSS::BaselineHvacPlanner.new.plan(systems, '90.1-2019')
+      expect(plan.status).to eq :fallback
+      expect(plan.messages.join("\n")).to include("Boiler fuel 'Fuel oil no 1' (HeatingPlant HeatingPlant-1)")
     end
   end
 
