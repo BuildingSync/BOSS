@@ -770,7 +770,7 @@ RSpec.describe 'Heating with terminal cooling: pairing cardinality' do
           .to eq [[:conflicting_input, electric_baseboard, nil, ['D-B1', 'D-P1', 'D-B2', 'D-P2']]]
         expect(results.first.messages).to eq ["Pairing heating-only and cooling-only PTAC deliveries: the pairs #{named} serve overlapping " \
                                               'premises, and two hvac_heating_with_terminal_cooling configurations cannot serve the same ' \
-                                              'zones (mapping doc line 98). Combine the deliveries that serve the same zones, or link each ' \
+                                              'zones (mapping doc line 97). Combine the deliveries that serve the same zones, or link each ' \
                                               'pair to premises distinct from the other pairs.']
         expect(plan(systems, allow_approximations: allow).status).to eq :fallback
       end

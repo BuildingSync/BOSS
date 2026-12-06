@@ -188,7 +188,8 @@ module BOSS
       end
 
       # boiler_fuel for hvac_heating_with_terminal_cooling, from HP/PrimaryFuel, else HS/PrimaryFuel.
-      # Unmapped fuels are fallback reasons, not approximations: doc line 91 forbids a default fuel.
+      # Unmapped fuels are fallback reasons, not approximations: doc line 22 makes missing input its own
+      # result, so there is no default fuel.
       # @return [Array(String, nil), Array(nil, Array(Symbol, String, String|nil))] the argument, or
       #   the failure as [status, message, configuration override]
       def boiler_fuel_check
@@ -783,7 +784,7 @@ module BOSS
       pairs + results + fold_notes + others.map { |other| _select_other(sys, other, index, ventilation_links, folded) }
     end
 
-    # The mapping doc rejects extra delivery mechanisms (line 94); reading an economizer-only
+    # The mapping doc rejects extra delivery mechanisms (line 95); reading an economizer-only
     # delivery as its central delivery's controls is BOSS policy, so it blocks without approximations.
     def _economizer_note(sys, delivery, host_id)
       delivery_id = delivery.attributes['ID']
@@ -798,7 +799,7 @@ module BOSS
       message = if @allow_approximations
                   "Delivery #{delivery_id} has only air-side economizer and reset controls, and #{shared} " \
                     "central delivery #{host_id}, so it is read as #{host_id}'s controls, not separate " \
-                    'equipment. This is BOSS policy; the mapping doc rejects extra delivery mechanisms (line 94). ' \
+                    'equipment. This is BOSS policy; the mapping doc rejects extra delivery mechanisms (line 95). ' \
                     "Economizer settings in the file are not transferred; the baseline economizer follows the standards template's rules."
                 else
                   "Delivery #{delivery_id} has only air-side economizer and reset controls and no equipment of its own; " \
@@ -1042,7 +1043,7 @@ module BOSS
     end
 
     # Two configurations on overlapping premises would put two heating_with_terminal_cooling systems in
-    # the same zones; mapping doc line 98 forbids conditioning deliveries that overlap zones. The
+    # the same zones; mapping doc line 97 forbids conditioning deliveries that overlap zones. The
     # planner merges same-argument pairs without checking, so the selector blocks them here.
     # @return [Array(Array<Result>, Array)] blocking results, and the groups they replace
     def _terminal_cooling_overlap(sys, groups)
@@ -1059,7 +1060,7 @@ module BOSS
         delivery_ids = ->(xs) { xs.map { |x| x.d.attributes['ID'] }.join(', ') }
         named = cluster.map { |hs, cs| "#{delivery_ids.call(hs.map(&:first))} with #{delivery_ids.call(cs)} (#{_scope_text(scope[[hs, cs]])})" }
         message = "#{PAIRING}: the pairs #{named.join('; ')} serve overlapping premises, and two #{TERMINAL_COOLING_MEASURE} " \
-                  'configurations cannot serve the same zones (mapping doc line 98). Combine the deliveries that serve the same zones, ' \
+                  'configurations cannot serve the same zones (mapping doc line 97). Combine the deliveries that serve the same zones, ' \
                   'or link each pair to premises distinct from the other pairs.'
         members = cluster.flat_map(&contexts)
         _result(:conflicting_input, sys.attributes['ID'], members.map { |x| x.d.attributes['ID'] },

@@ -448,7 +448,7 @@ RSpec.describe BOSS::HvacTopologySelector do
       expect(results.first).to have_attributes(status: :match, measure: 'hvac_packaged_rooftop_heat_pump')
       expect(results.last).to have_attributes(status: :missing_input, blocking: false, basis: :policy,
                                               configuration: 'Economizer-only delivery', record_ids: ['E-1', 'D-1'])
-      expect(results.last.messages.join).to include("read as D-1's controls", 'line 94')
+      expect(results.last.messages.join).to include("read as D-1's controls", 'line 95')
     end
 
     it 'blocks an economizer-only delivery when approximations are off, saying how to fix the file' do
