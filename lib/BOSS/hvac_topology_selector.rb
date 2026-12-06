@@ -701,12 +701,17 @@ module BOSS
     # @param hvac_systems [REXML::Element] an HVACSystems element (or any parent of HVACSystem elements)
     # @return [Array<Result>]
     def select(hvac_systems)
-      Context.nodes(hvac_systems, 'HVACSystem').flat_map { |sys| _select_system(sys) }
+      unpaired = []
+      results = Context.nodes(hvac_systems, 'HVACSystem').flat_map { |sys| _select_system(sys, unpaired) }
+      _cross_system_hints(unpaired)
+      results
     end
 
     private
 
-    def _select_system(sys)
+    # @param unpaired [Array<Hash>] collects the pairing candidates left over on one side, with their
+    #   Results, for _cross_system_hints
+    def _select_system(sys, unpaired = [])
       index, duplicates = _index(sys)
       sys_id = sys.attributes['ID']
       deliveries = Context.nodes(sys, 'HeatingAndCoolingSystems/Deliveries/Delivery')
@@ -733,13 +738,22 @@ module BOSS
       folded = _economizer_folds(deliveries)
       ventilation_links = Hash.new { |h, k| h[k] = [] }
       recovery_owned = []
+      # Delivery ID => the OtherHVACSystems that take it out of conditioning selection (pairing hints).
+      taken_by = Hash.new { |h, k| h[k] = [] }
       others.each do |other|
         links = Context.nodes(other, 'LinkedDeliveryIDs/LinkedDeliveryID').map { |link| link.attributes['IDref'] }
         if _recovery?(sys, other, index)
+          next unless _recovery_owns_deliveries?(sys, other, index)
+
           # A folded delivery has its host's sources, so _recovery_own_path? can read the raw links.
-          recovery_owned += links.map { |id| folded.fetch(id, id) } if _recovery_owns_deliveries?(sys, other, index)
+          owned = links.map { |id| folded.fetch(id, id) }
+          recovery_owned += owned
+          owned.each { |id| taken_by[id] << other }
         elsif _consumes_deliveries?(sys, other, index)
-          links.each { |id| ventilation_links[id] << other.attributes['ID'] }
+          links.each do |id|
+            ventilation_links[id] << other.attributes['ID']
+            taken_by[id] << other
+          end
         end
       end
 
@@ -747,9 +761,16 @@ module BOSS
         id = d.attributes['ID']
         ventilation_links.key?(id) || recovery_owned.include?(id) || folded.key?(id)
       end
-      pairs, paired_ids = _heating_with_terminal_cooling(sys, open, index)
-      results = open.reject { |d| paired_ids.include?(d.attributes['ID']) }
-                    .map { |delivery| _select_delivery(sys, delivery, index) }
+      consumed = taken_by.filter_map { |id, records| [index[:delivery][id], records.uniq] if index[:delivery][id] && !folded.key?(id) }
+      pairs, paired_ids, hints, leftovers = _heating_with_terminal_cooling(sys, open, index, consumed)
+      results = open.reject { |d| paired_ids.include?(d.attributes['ID']) }.map do |delivery|
+        id = delivery.attributes['ID']
+        result = _select_delivery(sys, delivery, index)
+        # A pairing hint explains a blocking reason; a delivery that matches on its own needs none.
+        result.messages = result.messages + [hints[id]] if hints.key?(id) && result.blocking? && result.status != :match
+        unpaired << leftovers[id].merge(sys_id:, id:, result:) if leftovers.key?(id)
+        result
+      end
       fold_notes = folded.map { |delivery_id, host_id| _economizer_note(sys, index[:delivery][delivery_id], host_id) }
       pairs + results + fold_notes + others.map { |other| _select_other(sys, other, index, ventilation_links, folded) }
     end
@@ -788,24 +809,29 @@ module BOSS
     #   2. then the leftovers as one configuration, when the heating deliveries share a variant and
     #      both sides split the same premises into distinct parts (_terminal_cooling_union?).
     # Every configuration of a variant must use one plant or furnace (_terminal_cooling_identity).
-    # Leftovers on both sides give one blocking result; leftovers on one side are selected alone.
-    # A candidate with its own broken reference is left to _select_delivery, which reports it.
+    # Leftovers on both sides give one blocking result; leftovers on one side, candidates without
+    # premises, and candidates with their own broken references are selected alone, with a pairing
+    # hint (_terminal_cooling_hints).
     # Each half is heating-only or cooling-only through an explicit NoCooling / NoHeating source (a
     # plain match) or a missing reference (BOSS policy; see _absent_pair_reference_message).
-    # @return [Array(Array<Result>, Array<String>)] the results and the delivery IDs they cover
-    def _heating_with_terminal_cooling(sys, deliveries, index)
+    # @param consumed [Array<Array(REXML::Element, Array<REXML::Element>)>] deliveries an
+    #   OtherHVACSystem takes out of conditioning, with those records
+    # @return [Array(Array<Result>, Array<String>, Hash{String => String}, Hash{String => Hash})] the
+    #   results, the delivery IDs they cover, pairing hints by delivery ID, and the one-side leftovers
+    #   ({ kind:, key: } by delivery ID)
+    def _heating_with_terminal_cooling(sys, deliveries, index, consumed = [])
       contexts = deliveries.map { |d| Context.new(sys, d, index) }
-      # Predicates first: hp resolves lazily, so its conflicts exist only after them.
-      heating = contexts.filter_map { |x| (variant = _separate_heating_variant(x)) && [x, variant] }
-                        .select { |x, _| x.conflicts.empty? }
-      cooling = contexts.select { |x| !x.cs.nil? && x.cooling_only && TERMINAL_COOLING_HALVES[:cooling][:required].call(x) }
-                        .select { |x| x.conflicts.empty? }
-      return [[], []] if heating.empty? || cooling.empty?
+      key = contexts.to_h { |x| [x, PremisesScope.key(_premises(x.d, sys), sys.document)] }.to_proc
+      halves = contexts.to_h { |x| [x, _terminal_cooling_half(x)] }
+      # A candidate with its own conflicts is left to _select_delivery, which reports them; one with
+      # no premises cannot be matched.
+      unscoped, scoped = halves.select { |x, half| half && x.conflicts.empty? }.partition { |x, _| key.call(x).nil? }
+      heating = scoped.filter_map { |x, (kind, variant)| [x, variant] if kind == :heating }
+      cooling = scoped.filter_map { |x, (kind, _)| x if kind == :cooling }
 
-      key = ->(x) { PremisesScope.key(_premises(x.d, sys), sys.document) }
       heating_by = heating.group_by { |x, _| key.call(x) }
       cooling_by = cooling.group_by { |x| key.call(x) }
-      groups = (heating_by.keys & cooling_by.keys).compact.filter_map do |scope|
+      groups = (heating_by.keys & cooling_by.keys).filter_map do |scope|
         [heating_by[scope], cooling_by[scope]] if heating_by[scope].length == 1 && cooling_by[scope].length == 1
       end
       paired = groups.flat_map { |hs, cs| hs.map(&:first) + cs }
@@ -823,8 +849,155 @@ module BOSS
       unless left_heating.empty? || left_cooling.empty?
         results << _unpaired_terminal_cooling_result(sys, left_heating, left_cooling, key)
         covered += left_heating.map(&:first) + left_cooling
+        left_heating = []
+        left_cooling = []
       end
-      [results, covered.map { |x| x.d.attributes['ID'] }]
+      left = left_heating.map { |x, variant| [x, :heating, variant] } + left_cooling.map { |x| [x, :cooling, nil] }
+      consumed = consumed.filter_map do |delivery, records|
+        x = Context.new(sys, delivery, index)
+        half = _terminal_cooling_half(x)
+        [x, half.first, PremisesScope.key(_premises(delivery, sys), sys.document), records] if half
+      end
+      near = contexts.filter_map { |x| (found = _terminal_cooling_near(x, halves[x])) && [x, *found] }
+      hints = _terminal_cooling_hints(sys, key, unscoped, left, near, groups, consumed)
+      hints.merge!(_terminal_cooling_shape_hints(key, near, heating: heating.map(&:first), cooling:)) { |_, own, _| own }
+      [results, covered.map { |x| x.d.attributes['ID'] }, hints, left.to_h { |x, kind, _| [x.d.attributes['ID'], { kind:, key: key.call(x) }] }]
+    end
+
+    # [:heating, variant] or [:cooling, nil] when a delivery passes a pairing half's :required check,
+    # else nil. Plant references resolve first, so a broken one is among the conflicts.
+    def _terminal_cooling_half(context)
+      context.hp
+      context.cp
+      variant = _separate_heating_variant(context)
+      return [:heating, variant] if variant
+
+      [:cooling, nil] if !context.cs.nil? && context.cooling_only && TERMINAL_COOLING_HALVES[:cooling][:required].call(context)
+    end
+
+    # A delivery shaped like a pairing half that is not a candidate: [kind, :conflict] when its own
+    # references are broken, [kind, :shape] when it fails the half's :required check; else nil.
+    # Heating: heating-only baseboard or central air with a real HeatingSource. Cooling: cooling-only
+    # zone equipment with a PTAC CoolingSource (or a broken CoolingSourceID).
+    def _terminal_cooling_near(context, half)
+      return nil if half && context.conflicts.empty?
+
+      reason = context.conflicts.empty? ? :shape : :conflict
+      return [half.first, reason] if half
+
+      x = context
+      heating = x.heating_only && !x.ref_ids(x.d, 'HeatingSourceID').empty? && x.absent(x.h, 'NoHeating') && (x.baseboard || !x.a.nil?)
+      cooling = x.cooling_only && !x.ref_ids(x.d, 'CoolingSourceID').empty? && !x.z.nil? &&
+                (x.cs.nil? || x.eq(x.dx, 'DXSystemType', 'Packaged terminal air conditioner (PTAC)'))
+      return [:heating, reason] if heating
+
+      [:cooling, reason] if cooling
+    end
+
+    # The pairing rule every pairing hint states, for a half of the given kind.
+    def _pairing_rule(kind)
+      partner = kind == :heating ? 'a cooling-only PTAC delivery' : 'a heating-only central gas furnace or perimeter baseboard delivery'
+      "BOSS pairs it with #{partner} on the same premises in the same HVACSystem"
+    end
+
+    def _pairing_half(kind, variant) = kind == :heating ? "heating-only #{variant.tr('_', ' ')}" : 'cooling-only PTAC'
+
+    def _pairing_partner(kind) = kind == :heating ? 'cooling-only PTAC' : 'heating-only'
+
+    def _scope_text(scope) = scope.map { |p| "#{p[:type]} #{p[:id]}" }.join(', ')
+
+    def _other_label(other)
+      type = Context.nodes(other, 'OtherHVACType').first&.elements&.to_a&.first&.name || 'OtherHVACSystem'
+      "#{other.attributes['ID']} (#{type})"
+    end
+
+    # Hints for pairing candidates that were not paired: without premises [C3], left over on one side
+    # (no other usable candidate on those premises [C4], noting a partner with its own conflict or one
+    # that cannot be paired, and partners already paired), or whose partner an OtherHVACSystem
+    # consumed (naming that record).
+    # @return [Hash{String => String}] by delivery ID
+    def _terminal_cooling_hints(sys, key, unscoped, left, near, groups, consumed)
+      sys_id = sys.attributes['ID']
+      id = ->(x) { x.d.attributes['ID'] }
+      hints = {}
+      unscoped.each do |x, (kind, variant)|
+        hints[id.call(x)] = "#{PAIRING}: #{id.call(x)} is a #{_pairing_half(kind, variant)} delivery, but neither it nor HVACSystem " \
+                            "#{sys_id} has LinkedPremises, so BOSS cannot pair it. Link it and its #{_pairing_partner(kind)} delivery " \
+                            '(or their HVACSystem) to the premises they serve.'
+      end
+      paired_text = groups.map { |hs, cs| "#{hs.map { |x, _| id.call(x) }.join(', ')} with #{cs.map { |x| id.call(x) }.join(', ')}" }
+      left.each do |x, kind, variant|
+        scope = key.call(x)
+        other = kind == :heating ? :cooling : :heating
+        lead = "#{PAIRING}: #{id.call(x)} is a #{_pairing_half(kind, variant)} delivery on #{_scope_text(scope)}."
+        taken = consumed.select { |_, k, s, _| k == other && s == scope }
+        unless taken.empty?
+          links = taken.map { |cx, _, _, records| "#{id.call(cx)} is linked by #{records.map { |r| _other_label(r) }.join(' and ')}" }
+          hints[id.call(x)] = "#{lead} Its #{_pairing_partner(kind)} partner #{links.join('; ')}, which takes it out of conditioning, " \
+                              'so they were not paired.'
+          next
+        end
+
+        notes = near.select { |nx, k, _| k == other && key.call(nx) == scope }.map do |nx, _, reason|
+          reason == :conflict ? "#{id.call(nx)} has its own conflict" : "#{id.call(nx)} cannot be paired"
+        end
+        see = notes.length == 1 ? 'its reason' : 'their reasons'
+        note = notes.empty? ? '' : " (#{notes.join('; ')}; see #{see})"
+        already = if paired_text.empty?
+                    ''
+                  else
+                    " Every #{_pairing_partner(kind)} delivery in #{sys_id} is already paired (#{paired_text.join('; ')}); if these " \
+                      'premises overlap a pair, combine the deliveries that serve the same zones.'
+                  end
+        hints[id.call(x)] = "#{lead} #{_pairing_rule(kind)}, and #{sys_id} has no other usable #{_pairing_partner(kind)} delivery on " \
+                            "those premises#{note}.#{already}"
+      end
+      hints
+    end
+
+    # Hints for deliveries shaped like a pairing half that fail its :required check, when a candidate
+    # of the other kind serves the same premises (their own Result keeps its reason).
+    # @return [Hash{String => String}] by delivery ID
+    # @param candidates [Hash{Symbol => Array<Context>}] the scoped candidates of each kind
+    def _terminal_cooling_shape_hints(key, near, candidates)
+      near.each_with_object({}) do |(x, kind, reason), hints|
+        next unless reason == :shape && !key.call(x).nil?
+
+        partners = candidates[kind == :heating ? :cooling : :heating].select { |px| key.call(px) == key.call(x) }
+        next if partners.empty?
+
+        requirement = if kind == :heating
+                        'the heating half must be a natural gas Furnace (HeatingMedium Air) on CentralAirDistribution, or a perimeter ' \
+                          "baseboard on ElectricResistance or on a 'Hot water' boiler plant"
+                      else
+                        'the cooling half must be a packaged, air-cooled PTAC on ZoneEquipment with no Convection, Radiant or Other'
+                      end
+        hints[x.d.attributes['ID']] = "#{PAIRING}: #{x.d.attributes['ID']} is a #{kind == :heating ? 'heating-only' : 'cooling-only PTAC'} " \
+                                      "delivery on #{_scope_text(key.call(x))}, but not one #{TERMINAL_COOLING_MEASURE} can pair: " \
+                                      "#{requirement}. So BOSS did not pair it with #{_pairing_partner(kind)} delivery " \
+                                      "#{partners.map { |px| px.d.attributes['ID'] }.join(', ')}."
+      end
+    end
+
+    # A heating-only delivery in one HVACSystem and a cooling-only PTAC delivery in another, on the
+    # same premises, were each left unpaired: say so on their blocking Results, in place of the
+    # one-side hint. Pairing across HVACSystems stays unsupported (IDs resolve only inside one).
+    def _cross_system_hints(unpaired)
+      unpaired.group_by { |u| u[:key] }.each_value do |list|
+        heating, cooling = list.partition { |u| u[:kind] == :heating }
+        next if heating.empty? || cooling.empty? || list.map { |u| u[:sys_id] }.uniq.length < 2
+
+        names = ->(us) { us.map { |u| "#{u[:id]} (HVACSystem #{u[:sys_id]})" }.join(', ') }
+        text = "#{PAIRING}: heating-only #{names.call(heating)} and cooling-only PTAC #{names.call(cooling)} serve the same premises, " \
+               'but BOSS pairs deliveries only within one HVACSystem (IDs resolve only inside their own HVACSystem). ' \
+               'Put the paired deliveries and their sources in one HVACSystem.'
+        list.each do |u|
+          result = u[:result]
+          next unless result.blocking? && result.status != :match
+
+          result.messages = result.messages.reject { |m| m.start_with?(PAIRING) } + [text]
+        end
+      end
     end
 
     # Pass 2: the leftover heating deliveries (one variant) and PTAC deliveries serve the same
@@ -878,19 +1051,14 @@ module BOSS
       [results, conflicting]
     end
 
-    # Heating and PTAC deliveries left over on both sides: on different premises, without premises,
-    # or more than one on the same premises. One blocking result covers them.
+    # Heating and PTAC deliveries left over on both sides, all with premises: on different premises,
+    # or more than one on the same premises. One blocking result covers them, in place of an
+    # explicit furnace's own match (Q5).
     def _unpaired_terminal_cooling_result(sys, heating, cooling, key)
       contexts = heating.map(&:first) + cooling
-      keys = contexts.map { |x| key.call(x) }
-      describe = lambda do |x|
-        scope = key.call(x)
-        "#{x.d.attributes['ID']} (#{scope ? scope.map { |p| "#{p[:type]} #{p[:id]}" }.join(', ') : 'no premises'})"
-      end
-      repeated = [heating.map { |x, _| key.call(x) }, cooling.map { |x| key.call(x) }].any? { |list| list.compact.uniq.length < list.compact.length }
-      lead = if keys.any?(&:nil?)
-               'BOSS pairs deliveries by the premises they serve. Link each delivery (or its HVACSystem) to its premises.'
-             elsif repeated
+      describe = ->(x) { "#{x.d.attributes['ID']} (#{_scope_text(key.call(x))})" }
+      repeated = [heating.map { |x, _| key.call(x) }, cooling.map { |x| key.call(x) }].any? { |list| list.uniq.length < list.length }
+      lead = if repeated
                'BOSS cannot tell which heating delivery goes with which PTAC delivery: more than one serves the same premises. ' \
                  'Give each heating delivery and its PTAC delivery the same LinkedPremises, distinct from the other pairs.'
              else
@@ -1286,8 +1454,7 @@ module BOSS
       end
 
       if not_mappable.length == 1
-        return _result(:not_mappable, sys.attributes['ID'], ids, premises, nil,
-                       ["#{not_mappable.first}: no buildingsync-measures-gem measure for this configuration."],
+        return _result(:not_mappable, sys.attributes['ID'], ids, premises, nil, [_not_mappable_message(not_mappable.first, x)],
                        configuration: not_mappable.first)
       end
 
@@ -1314,6 +1481,23 @@ module BOSS
       _result(:match, sys.attributes['ID'], ids, premises, group_key, [],
               configuration: rule[:configuration], measure: rule[:measure],
               measure_arguments: rule[:arguments] ? rule[:arguments].call(x) : {})
+    end
+
+    # A cooling-only PTAC, or a heating-only perimeter baseboard that a pairing half would take, is
+    # built only as one half of hvac_heating_with_terminal_cooling; the pairing hint appended in
+    # _select_system says why it was not paired. Other rows keep the generic text.
+    def _not_mappable_message(row, context)
+      id = context.d.attributes['ID']
+      if row == 'Cooling-only PTAC'
+        return "Cooling-only PTAC: Delivery #{id} has a PTAC CoolingSource and a NoHeating HeatingSource. buildingsync-measures-gem " \
+               "builds a cooling-only PTAC only as the cooling half of #{TERMINAL_COOLING_MEASURE}, not on its own."
+      end
+      if row == 'Baseboard / radiator' && context.exists(context.c, 'NoCooling') &&
+         ['electric_baseboard', 'hot_water_baseboard'].include?(_separate_heating_variant(context))
+        return "Baseboard / radiator: Delivery #{id} is heating-only perimeter baseboard (NoCooling). buildingsync-measures-gem builds " \
+               "perimeter baseboard only as the heating half of #{TERMINAL_COOLING_MEASURE}, with cooling-only PTACs, not on its own."
+      end
+      "#{row}: no buildingsync-measures-gem measure for this configuration."
     end
 
     # NOT_MAPPABLE_DELIVERY rows that fire on a Context, minus rows whose supersedes lambda is true.

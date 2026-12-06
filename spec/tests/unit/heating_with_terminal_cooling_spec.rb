@@ -749,17 +749,168 @@ RSpec.describe 'Heating with terminal cooling: pairing cardinality' do
     expect(result.messages).to eq ["HeatingSourceType/SourceHeatingPlantID 'HP-NOPE' does not resolve to a heating_plant"]
   end
 
-  it 'covers heating and PTAC deliveries with no premises in one blocking result' do
-    systems = facility(system('H-1', [electric('HS-E'), ptac_source('CS-P')], [baseboard('D-B', 'HS-E'), ptac('D-P', 'CS-P')], premises: []))
-    results = select(systems)
-    expect(results.map { |r| [r.status, r.record_ids] }).to eq [[:conflicting_input, ['D-B', 'D-P']]]
-    expect(results.first.messages.first).to include('D-B (no premises)', 'D-P (no premises)')
-  end
-
   it 'pairs each HVACSystem on its own, and plans same-argument pairs as one step' do
     systems = facility(system('H-1', [electric('HS-E1'), ptac_source('CS-P1')], [baseboard('D-B1', 'HS-E1'), ptac('D-P1', 'CS-P1')], premises: [sa]),
                        system('H-2', [electric('HS-E2'), ptac_source('CS-P2')], [baseboard('D-B2', 'HS-E2'), ptac('D-P2', 'CS-P2')], premises: [sb]))
     expect(select(systems).map(&:status)).to eq [:match, :match]
     expect(steps(plan(systems))).to eq ['{"heating_source":"electric_baseboard"}']
+  end
+end
+
+RSpec.describe 'Heating with terminal cooling: pairing failure reasons' do
+  include PairingCardinalityBuilder
+  include TerminalCoolingFixture
+
+  pairing = 'Pairing heating-only and cooling-only PTAC deliveries'
+  heating_rule = 'BOSS pairs it with a cooling-only PTAC delivery on the same premises in the same HVACSystem'
+  cooling_rule = 'BOSS pairs it with a heating-only central gas furnace or perimeter baseboard delivery on the same premises in the same HVACSystem'
+  baseboard_row = 'Baseboard / radiator: Delivery D-B is heating-only perimeter baseboard (NoCooling). buildingsync-measures-gem builds ' \
+                  'perimeter baseboard only as the heating half of hvac_heating_with_terminal_cooling, with cooling-only PTACs, not on its own.'
+  ptac_row = 'Cooling-only PTAC: Delivery D-P has a PTAC CoolingSource and a NoHeating HeatingSource. buildingsync-measures-gem builds ' \
+             'a cooling-only PTAC only as the cooling half of hvac_heating_with_terminal_cooling, not on its own.'
+  l200_path = File.expand_path('../../files/v2.7.0/l200_hvac/Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml', __dir__)
+
+  def select(systems) = BOSS::HvacTopologySelector.new.select(systems)
+
+  def by_id(results, id) = results.find { |r| r.record_ids.first == id }
+
+  def warm_air_furnace(id, *links)
+    central(id, 'HS-F', *links).sub('</AirDeliveryType>', '</AirDeliveryType><TerminalUnit>CAV terminal box no reheat</TerminalUnit>' \
+                                                          '<ReheatSource>None</ReheatSource>')
+  end
+
+  def other_system(systems, id, type_xml, delivery_id)
+    others = REXML::XPath.first(systems, ".//*[local-name()='OtherHVACSystems']")
+    others.add_element(REXML::Document.new("<auc:OtherHVACSystem xmlns:auc='http://buildingsync.net/schemas/bedes-auc/2019' ID='#{id}'>" \
+                                           "<auc:OtherHVACType>#{type_xml}</auc:OtherHVACType>" \
+                                           "<auc:LinkedDeliveryIDs><auc:LinkedDeliveryID IDref='#{delivery_id}'/></auc:LinkedDeliveryIDs>" \
+                                           '</auc:OtherHVACSystem>').root)
+    systems
+  end
+
+  it 'adds the one-side hint to an unpaired baseboard and an unpaired PTAC' do
+    alone = select(facility(system('H-1', [electric('HS-E')], [baseboard('D-B', 'HS-E')])))
+    expect(alone.map { |r| [r.status, r.configuration, r.blocking, r.basis] }).to eq [[:not_mappable, 'Baseboard / radiator', nil, nil]]
+    expect(alone.first.messages).to eq [baseboard_row, "#{pairing}: D-B is a heating-only electric baseboard delivery on Building B-1. " \
+                                                       "#{heating_rule}, and H-1 has no other usable cooling-only PTAC delivery on those premises."]
+    ptac_alone = select(facility(system('H-1', [ptac_source('CS-P')], [ptac('D-P', 'CS-P')])))
+    expect(ptac_alone.map { |r| [r.status, r.configuration] }).to eq [[:not_mappable, 'Cooling-only PTAC']]
+    expect(ptac_alone.first.messages).to eq [ptac_row, "#{pairing}: D-P is a cooling-only PTAC delivery on Building B-1. " \
+                                                       "#{cooling_rule}, and H-1 has no other usable heating-only delivery on those premises."]
+  end
+
+  it 'adds no hint to an unpaired explicit furnace that matches Warm Air Furnace on its own' do
+    results = select(facility(system('H-1', [furnace('HS-F')], [warm_air_furnace('D-F')])))
+    expect(results.map { |r| [r.status, r.configuration, r.messages] }).to eq [[:match, 'Warm Air Furnace', []]]
+  end
+
+  it 'reports a furnace and a PTAC on different premises as one conflict, in place of the furnace match' do
+    results = select(facility(system('H-1', [furnace('HS-F'), ptac_source('CS-P')],
+                                     [warm_air_furnace('D-F', ['Section', 'S-A']), ptac('D-P', 'CS-P', ['Section', 'S-B'])])))
+    expect(results.map { |r| [r.status, r.configuration, r.record_ids] })
+      .to eq [[:conflicting_input, 'Central furnace with cooling-only PTAC', ['D-F', 'D-P']]]
+    expect(results.first.messages.first).to start_with("#{pairing}: heating D-F (Section S-A); cooling-only PTAC D-P (Section S-B). " \
+                                                       'The heating and cooling deliveries must serve the same premises')
+  end
+
+  it 'notes a partner dropped for its own conflict: a broken CoolingSourceID or boiler plant' do
+    results = select(facility(system('H-1', [electric('HS-E'), ptac_source('CS-P')], [baseboard('D-B', 'HS-E'), ptac('D-P', 'CS-NOPE')])))
+    expect(by_id(results, 'D-P').messages).to eq ["D-P/CoolingSourceID 'CS-NOPE' does not resolve to a cooling_source"]
+    expect(by_id(results, 'D-B').messages.last).to eq "#{pairing}: D-B is a heating-only electric baseboard delivery on Building B-1. " \
+                                                      "#{heating_rule}, and H-1 has no other usable cooling-only PTAC delivery on those " \
+                                                      'premises (D-P has its own conflict; see its reason).'
+
+    results = select(facility(system('H-1', [hot_water('HS-W', 'HP-NOPE'), ptac_source('CS-P')], [baseboard('D-B', 'HS-W'), ptac('D-P', 'CS-P')],
+                                     plant_xml: plants('HP-1'))))
+    expect(by_id(results, 'D-B').messages).to eq ["HeatingSourceType/SourceHeatingPlantID 'HP-NOPE' does not resolve to a heating_plant"]
+    expect(by_id(results, 'D-P').messages).to eq [ptac_row, "#{pairing}: D-P is a cooling-only PTAC delivery on Building B-1. #{cooling_rule}, " \
+                                                            'and H-1 has no other usable heating-only delivery on those premises ' \
+                                                            '(D-B has its own conflict; see its reason).']
+  end
+
+  it 'names the existing pair when a heating delivery is left over beside it' do
+    results = select(facility(system('H-1', [electric('HS-E'), ptac_source('CS-P')],
+                                     [baseboard('D-B1', 'HS-E'), baseboard('D-B2', 'HS-E', ['Section', 'S-A']), ptac('D-P', 'CS-P')])))
+    expect(results.map(&:status)).to eq [:match, :not_mappable]
+    expect(results.last.messages.last).to eq "#{pairing}: D-B2 is a heating-only electric baseboard delivery on Section S-A. #{heating_rule}, " \
+                                             'and H-1 has no other usable cooling-only PTAC delivery on those premises. Every cooling-only PTAC ' \
+                                             'delivery in H-1 is already paired (D-B1 with D-P); if these premises overlap a pair, combine the ' \
+                                             'deliveries that serve the same zones.'
+  end
+
+  it 'gives each candidate without premises its own hint' do
+    systems = facility(system('H-1', [electric('HS-E'), ptac_source('CS-P')], [baseboard('D-B', 'HS-E'), ptac('D-P', 'CS-P')], premises: []))
+    results = select(systems)
+    expect(results.map { |r| [r.status, r.record_ids.first, r.blocking] }).to eq [[:missing_input, 'D-B', nil], [:missing_input, 'D-P', nil]]
+    expect(results.map(&:messages)).to eq [
+      ['Missing LinkedPremises on Delivery or HVACSystem',
+       "#{pairing}: D-B is a heating-only electric baseboard delivery, but neither it nor HVACSystem H-1 has LinkedPremises, so BOSS " \
+       'cannot pair it. Link it and its cooling-only PTAC delivery (or their HVACSystem) to the premises they serve.'],
+      ['Missing LinkedPremises on Delivery or HVACSystem',
+       "#{pairing}: D-P is a cooling-only PTAC delivery, but neither it nor HVACSystem H-1 has LinkedPremises, so BOSS cannot pair it. " \
+       'Link it and its heating-only delivery (or their HVACSystem) to the premises they serve.']
+    ]
+  end
+
+  it 'explains a heating-only baseboard whose boiler is not a hot-water boiler, beside a PTAC' do
+    steam = baseboard('D-B', 'HS-W').sub('<CoolingSourceID IDref="CS-NC"/>', '')
+    results = select(facility(system('H-1', [hot_water('HS-W', 'HP-1'), ptac_source('CS-P')], [steam, ptac('D-P', 'CS-P')],
+                                     plant_xml: plants('HP-1').sub('Hot water', 'Steam'))))
+    expect(by_id(results, 'D-B').messages).to eq [
+      'Missing Delivery/CoolingSourceID',
+      "#{pairing}: D-B is a heating-only delivery on Building B-1, but not one hvac_heating_with_terminal_cooling can pair: the heating " \
+      'half must be a natural gas Furnace (HeatingMedium Air) on CentralAirDistribution, or a perimeter baseboard on ElectricResistance ' \
+      "or on a 'Hot water' boiler plant. So BOSS did not pair it with cooling-only PTAC delivery D-P."
+    ]
+    expect(by_id(results, 'D-P').messages.last).to end_with('on those premises (D-B cannot be paired; see its reason).')
+  end
+
+  it 'explains a PTAC delivery whose zone equipment also has Convection, beside a baseboard' do
+    ptac_delivery = ptac('D-P', 'CS-P').sub('<HeatingSourceID IDref="HS-NH"/>', '')
+                                       .sub('<ZoneEquipment/>', '<ZoneEquipment><Convection><ConvectionType>Other</ConvectionType></Convection></ZoneEquipment>')
+    results = select(facility(system('H-1', [electric('HS-E'), ptac_source('CS-P')], [baseboard('D-B', 'HS-E'), ptac_delivery])))
+    expect(by_id(results, 'D-P').messages).to eq [
+      'Missing Delivery/HeatingSourceID',
+      "#{pairing}: D-P is a cooling-only PTAC delivery on Building B-1, but not one hvac_heating_with_terminal_cooling can pair: the " \
+      'cooling half must be a packaged, air-cooled PTAC on ZoneEquipment with no Convection, Radiant or Other. So BOSS did not pair it ' \
+      'with heating-only delivery D-B.'
+    ]
+    expect(by_id(results, 'D-B').messages).to eq [baseboard_row, "#{pairing}: D-B is a heating-only electric baseboard delivery on Building " \
+                                                                 "B-1. #{heating_rule}, and H-1 has no other usable cooling-only PTAC " \
+                                                                 'delivery on those premises (D-P cannot be paired; see its reason).']
+  end
+
+  {
+    'a SpotExhaust linked to the furnace delivery' => [
+      'O-SPOT', '<auc:SpotExhaust><auc:ExhaustLocation>Restroom</auc:ExhaustLocation></auc:SpotExhaust>', 'Delivery-44989380',
+      'Delivery-44989400', :not_mappable, 'Cooling-only PTAC',
+      'Delivery-44989400 is a cooling-only PTAC delivery on Building BuildingType-44987420. Its heating-only partner Delivery-44989380 ' \
+      'is linked by O-SPOT (SpotExhaust)'
+    ],
+    'a DOAS linked to the PTAC delivery' => [
+      'O-DOAS', '<auc:MechanicalVentilation><auc:VentilationType>Dedicated outdoor air system</auc:VentilationType>' \
+                '</auc:MechanicalVentilation>', 'Delivery-44989400',
+      'Delivery-44989380', :missing_input, nil,
+      'Delivery-44989380 is a heating-only central gas furnace delivery on Building BuildingType-44987420. Its cooling-only PTAC partner ' \
+      'Delivery-44989400 is linked by O-DOAS (MechanicalVentilation)'
+    ]
+  }.each do |label, (other_id, type_xml, linked, left_id, status, configuration, hint)|
+    it "names the OtherHVACSystem that took the partner when #{label}" do
+      results = select(other_system(hvac_systems(l200_path), other_id, type_xml, linked))
+      result = by_id(results, left_id)
+      expect([result.status, result.configuration, result.blocking]).to eq [status, configuration, nil]
+      expect(result.messages.last).to eq "#{pairing}: #{hint}, which takes it out of conditioning, so they were not paired."
+      expect(results.flat_map(&:messages).grep(/Missing Delivery/)).to eq []
+    end
+  end
+
+  it 'says when a heating delivery and a PTAC delivery on the same premises sit in different HVACSystems' do
+    results = select(facility(system('H-1', [electric('HS-E')], [baseboard('D-B', 'HS-E')]),
+                              system('H-2', [ptac_source('CS-P')], [ptac('D-P', 'CS-P')])))
+    cross = "#{pairing}: heating-only D-B (HVACSystem H-1) and cooling-only PTAC D-P (HVACSystem H-2) serve the same premises, but BOSS " \
+            'pairs deliveries only within one HVACSystem (IDs resolve only inside their own HVACSystem). Put the paired deliveries and ' \
+            'their sources in one HVACSystem.'
+    expect(results.map { |r| [r.hvac_system_id, r.configuration, r.messages] })
+      .to eq [['H-1', 'Baseboard / radiator', [baseboard_row, cross]], ['H-2', 'Cooling-only PTAC', [ptac_row, cross]]]
   end
 end
