@@ -779,9 +779,17 @@ module BOSS
     # delivery as its central delivery's controls is BOSS policy, so it blocks without approximations.
     def _economizer_note(sys, delivery, host_id)
       delivery_id = delivery.attributes['ID']
+      # _economizer_folds also folds a delivery with one reference into a host with the same single
+      # reference (the absent-reference pair form, _absent_pair_reference_message).
+      heating, cooling = ['HeatingSourceID', 'CoolingSourceID'].map { |path| Context.nodes(delivery, path).any? }
+      shared = {
+        [true, true] => 'the same heating and cooling sources as',
+        [true, false] => 'the same heating source and no cooling source, as',
+        [false, true] => 'the same cooling source and no heating source, as'
+      }.fetch([heating, cooling])
       message = if @allow_approximations
-                  "Delivery #{delivery_id} has only air-side economizer and reset controls, and the same heating and " \
-                    "cooling sources as central delivery #{host_id}, so it is read as #{host_id}'s controls, not separate " \
+                  "Delivery #{delivery_id} has only air-side economizer and reset controls, and #{shared} " \
+                    "central delivery #{host_id}, so it is read as #{host_id}'s controls, not separate " \
                     'equipment. This is BOSS policy; the mapping doc rejects extra delivery mechanisms (line 94). ' \
                     "Economizer settings in the file are not transferred; the baseline economizer follows the standards template's rules."
                 else
@@ -1169,7 +1177,9 @@ module BOSS
 
     # A zone-equipment delivery whose only content is fan-based economizer/reset controls and
     # whose heating and cooling sources equal those of exactly one central-fan delivery describes
-    # that central delivery's controls, not separate equipment.
+    # that central delivery's controls, not separate equipment. One side may be empty when the host
+    # has the same single reference (the absent-reference form of a heating_with_terminal_cooling
+    # furnace); a delivery with no references folds into nothing.
     # @return [Hash{String => String}] folded delivery ID => central delivery ID
     def _economizer_folds(deliveries)
       sources = ->(d) { ['HeatingSourceID', 'CoolingSourceID'].map { |p| Context.nodes(d, p).map { |n| n.attributes['IDref'] }.sort } }
@@ -1180,7 +1190,7 @@ module BOSS
         next unless _economizer_only?(delivery)
 
         key = sources.call(delivery)
-        next if key.any?(&:empty?)
+        next if key.all?(&:empty?)
 
         hosts = centrals.select { |c| sources.call(c) == key }
         folds[delivery.attributes['ID']] = hosts.first.attributes['ID'] if hosts.length == 1

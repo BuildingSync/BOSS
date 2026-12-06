@@ -463,6 +463,13 @@ RSpec.describe BOSS::HvacTopologySelector do
       expect(results.find { |r| r.record_ids.first == 'E-1' }).to have_attributes(status: :missing_input, blocking: nil)
     end
 
+    it 'folds an economizer-only delivery into a central delivery with the same single source, naming the missing side' do
+      body = with_economizer.call.gsub('<HeatingSourceID IDref="HS-1"/>', '')
+      results = select_from(body).select { |r| r.record_ids.first == 'E-1' }
+      expect(results.map { |r| [r.status, r.blocking, r.basis, r.record_ids] }).to eq([[:missing_input, false, :policy, ['E-1', 'D-1']]])
+      expect(results.first.messages.join).to include('and the same cooling source and no heating source, as central delivery D-1,')
+    end
+
     {
       'Example_NYC_Energy_Efficiency_Report_Property.xml' => ['Delivery-44966620', 'Delivery-44966600'],
       'Example_San_Francisco_Audit_Report.xml' => ['Delivery-45005200', 'Delivery-45005180']

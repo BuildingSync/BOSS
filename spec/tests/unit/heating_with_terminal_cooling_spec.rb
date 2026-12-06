@@ -507,6 +507,37 @@ RSpec.describe 'Heating with terminal cooling: NoCooling / NoHeating references'
     expect(strict.messages.join("\n")).to include('Delivery-44989380/CoolingSourceID')
   end
 
+  # Critic probe D: an economizer-only delivery with the furnace's HeatingSource and no
+  # CoolingSource, as the absent-form furnace delivery has.
+  def add_economizer_delivery(systems)
+    economizer = '<Delivery ID="D-ECON"><DeliveryType><ZoneEquipment><FanBased><AirSideEconomizer ID="ECON-1">' \
+                 '<AirSideEconomizerType>Dry bulb temperature</AirSideEconomizerType></AirSideEconomizer></FanBased>' \
+                 '</ZoneEquipment></DeliveryType><HeatingSourceID IDref="HeatingSource-44989520"/></Delivery>'
+    deliveries = REXML::XPath.first(systems, ".//*[local-name()='Deliveries']")
+    deliveries.add_element(REXML::Document.new(economizer).root)
+    systems
+  end
+
+  it 'folds an HS-only economizer delivery into the absent-form furnace delivery, keeping the pair match' do
+    results = BOSS::HvacTopologySelector.new.select(add_economizer_delivery(absent_form(hvac_systems(l200_path))))
+    expect([results.first.status, results.first.configuration, results.first.basis]).to eq [:match, configuration, :policy]
+    folds = results.select { |r| r.configuration == 'Economizer-only delivery' }
+    expect(folds.map { |r| [r.status, r.blocking, r.basis, r.record_ids] }).to eq [[:missing_input, false, :policy, ['D-ECON', 'Delivery-44989380']]]
+    expect(folds.first.messages.first).to start_with('Delivery D-ECON has only air-side economizer and reset controls, and the same ' \
+                                                     'heating source and no cooling source, as central delivery Delivery-44989380, ' \
+                                                     "so it is read as Delivery-44989380's controls")
+    expect(results.flat_map(&:messages).join).not_to include('Missing Delivery/CoolingSourceID')
+
+    result = plan(add_economizer_delivery(absent_form(hvac_systems(l200_path))))
+    expect(result.status).to eq :topology
+    expect(result.note_entries.map { |n| n[:text] }.grep(/\AEconomizer-only delivery/).length).to eq 1
+    expect(result.note_entries.map { |n| n[:text] }.grep(/\A#{configuration} \(match/).length).to eq 1
+
+    strict = plan(add_economizer_delivery(absent_form(hvac_systems(l200_path))), allow_approximations: false)
+    expect(strict.status).to eq :fallback
+    expect(strict.messages.join("\n")).to include("Move them into Delivery-44989380's CentralAirDistribution/FanBased")
+  end
+
   it 'names the cooling-only PTAC row for an explicit PTAC delivery left unpaired' do
     systems = hvac_systems(l200_path)
     element(systems, 'Delivery-44989380').elements['*[local-name()="CoolingSourceID"]'].add_attribute('IDref', 'CoolingSource-44989500')
