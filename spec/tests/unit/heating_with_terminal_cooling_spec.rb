@@ -91,6 +91,31 @@ module TerminalCoolingFixture
     other.insert_before(linked, REXML::Element.new('auc:Integration').tap { |e| e.text = integration }) if integration
     systems
   end
+
+  # Turns the fixture's untyped ventilation record into a stand-alone ventilation system of type on
+  # its own single-duct CAV delivery D-V, which references NoHeating and NoCooling sources: its own
+  # (HS-V, CS-V) or, with shared: true, the pair's explicit-form ones.
+  def add_ventilation(systems, type, shared: false)
+    hc = element(systems, 'HVACSystemType-44989360').elements['*[local-name()="HeatingAndCoolingSystems"]']
+    heating, cooling = shared ? ['HeatingSource-NoHeating', 'CoolingSource-NoCooling'] : ['HS-V', 'CS-V']
+    unless shared
+      child(child(child(hc.elements['*[local-name()="HeatingSources"]'], 'HeatingSource', nil, 'ID' => heating), 'HeatingSourceType'), 'NoHeating')
+      child(child(child(hc.elements['*[local-name()="CoolingSources"]'], 'CoolingSource', nil, 'ID' => cooling), 'CoolingSourceType'), 'NoCooling')
+    end
+    delivery = child(hc.elements['*[local-name()="Deliveries"]'], 'Delivery', nil, 'ID' => 'D-V')
+    air = child(child(delivery, 'DeliveryType'), 'CentralAirDistribution')
+    [['AirDeliveryType', 'Central fan'], ['TerminalUnit', 'CAV terminal box no reheat'], ['ReheatSource', 'None']].each do |name, text|
+      child(air, name, text)
+    end
+    child(delivery, 'HeatingSourceID', nil, 'IDref' => heating)
+    child(delivery, 'CoolingSourceID', nil, 'IDref' => cooling)
+    other = element(systems, 'OtherHVACSystemType-44989440')
+    other.elements.delete_all('*')
+    child(child(child(other, 'OtherHVACType'), 'MechanicalVentilation'), 'VentilationType', type)
+    child(other, 'Integration', 'Stand-alone')
+    child(child(other, 'LinkedDeliveryIDs'), 'LinkedDeliveryID', nil, 'IDref' => 'D-V')
+    systems
+  end
 end
 
 RSpec.describe 'Central furnace with cooling-only PTAC' do
@@ -456,6 +481,81 @@ RSpec.describe 'Heating with terminal cooling: exhaust air recovery' do
         expect(report['hvac_steps']).to eq ['apply_hvac_topology_to_zone_scope'] + recovery_steps + ['modify_existing_heat_recovery']
         expect(report['notes'].map { |n| [n['level'], n['basis']] }).to include(['warn', 'policy'])
       end
+    end
+  end
+end
+
+RSpec.describe 'Heating with terminal cooling: DOAS and Ventilation Only' do
+  include TerminalCoolingFixture
+
+  l200_path = File.expand_path('../../files/v2.7.0/l200_hvac/Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml', __dir__)
+  ventilation = { 'Dedicated outdoor air system' => ['hvac_doas', 'Dedicated Outdoor Air System'],
+                  'Supply only' => ['hvac_ventilation_only', 'Ventilation Only'] }
+  # The sources that build no air loop: their PTACs take no outdoor air once a DOAS is planned.
+  shapes = {
+    'Electric baseboard with cooling-only PTAC' => ->(s) { [swap_heating(s, nil), baseboard_delivery(s)] },
+    'Hot water baseboard with cooling-only PTAC' => ->(s) { [swap_heating(s, 'Natural gas'), baseboard_delivery(s)] },
+    'PTAC with hot water coil' => ->(s) { [swap_heating(s, 'Natural gas'), hot_water_coil(s)] }
+  }
+
+  def plan(systems, operation: 'create') = BOSS::BaselineHvacPlanner.new.plan(systems, '90.1-2019', operation:)
+
+  shapes.each do |configuration, shape|
+    ventilation.each do |type, (measure, _)|
+      it "plans #{configuration} with a stand-alone #{type}: conditioning, #{measure}, sizing" do
+        systems = hvac_systems(l200_path)
+        instance_exec(systems, &shape)
+        result = plan(add_ventilation(systems, type))
+
+        expect(result.status).to eq(:topology), result.messages.join("\n")
+        expect(result.steps.map { |s| s[:arguments][:topology_measure] || s[:measure_dir_name] }).to eq(
+          ['hvac_heating_with_terminal_cooling', measure, 'apply_standard_hvac_sizing_and_efficiency']
+        )
+      end
+    end
+  end
+
+  ventilation.each do |type, (_, name)|
+    it "falls back for the central furnace pair with a stand-alone #{type}, citing mapping doc line 96" do
+      result = plan(add_ventilation(hvac_systems(l200_path), type))
+
+      expect(result.status).to eq(:fallback)
+      expect(result.messages).to eq(["#{name} cannot be added to Central furnace with cooling-only PTAC: the furnace air loop " \
+                                     'already serves every zone in scope and supplies their outdoor air, and a separate ' \
+                                     'ventilation loop cannot share zones with an air loop (mapping doc line 96).'])
+    end
+  end
+
+  # The DOAS delivery is claimed as a ventilation delivery before pairing, so the NoHeating and
+  # NoCooling sources it references (its own, or the pair's explicit-form ones) never make it a
+  # pairing candidate, in either pair form.
+  { 'Central furnace with cooling-only PTAC' => ->(_) {} }.merge(shapes.first(1).to_h).each do |configuration, shape|
+    [[false, false], [false, true], [true, false]].each do |absent, shared|
+      it "keeps #{configuration} (#{absent ? 'absent' : 'explicit'} form) apart from a DOAS delivery on " \
+         "#{shared ? "the pair's" : 'its own'} NoHeating and NoCooling sources" do
+        systems = hvac_systems(l200_path)
+        instance_exec(systems, &shape)
+        absent_form(systems) if absent
+        pair, doas, *rest = BOSS::HvacTopologySelector.new.select(add_ventilation(systems, 'Dedicated outdoor air system', shared:))
+
+        expect(rest).to eq([])
+        expect(pair).to have_attributes(status: :match, configuration:, basis: absent ? :policy : nil,
+                                        group_key: [:delivery_pair, 'Delivery-44989380', 'Delivery-44989400'])
+        expect(pair.record_ids & ['D-V', 'HS-V', 'CS-V']).to eq([])
+        expect(doas).to have_attributes(status: :match, measure: 'hvac_doas', record_ids: ['OtherHVACSystemType-44989440', 'D-V'])
+      end
+    end
+  end
+
+  shapes.keys.unshift('Central furnace with cooling-only PTAC').each do |configuration|
+    it "falls back as not_mappable for #{configuration} with operation replace" do
+      systems = hvac_systems(l200_path)
+      instance_exec(systems, &shapes[configuration]) if shapes.key?(configuration)
+      result = plan(systems, operation: 'replace')
+
+      expect(result.status).to eq(:fallback)
+      expect(result.messages).to eq(["#{configuration} (not_mappable): hvac_heating_with_terminal_cooling can only create HVAC " \
+                                     "in zones that have none apart from a DOAS; operation 'replace' is not supported."])
     end
   end
 end

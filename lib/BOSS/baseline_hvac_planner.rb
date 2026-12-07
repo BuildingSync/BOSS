@@ -16,14 +16,14 @@ module BOSS
   # create_typical_building_from_model HVAC.
   #
   # Every binder step resolves to all model zones, so a topology plan allows one
-  # conditioning configuration plus, for zone-equipment configurations only, one
+  # conditioning configuration plus, only when it builds no air loop (Result#air_loop nil), one
   # ventilation configuration (DOAS create rejects zones already on an air loop).
   # Results with the same measure and measure arguments are one configuration. Its
   # Section links count as whole-building when they cover the building's sections.
   class BaselineHvacPlanner
     SIZING_MEASURE = 'apply_standard_hvac_sizing_and_efficiency'
     VENTILATION_MEASURES = HvacTopologySelector::VENTILATION_MEASURES.values.map(&:last).freeze
-    ZONE_EQUIPMENT_MEASURES = ['hvac_ptac', 'hvac_pthp', 'hvac_four_pipe_fan_coil', 'hvac_vrf'].freeze
+    TERMINAL_COOLING_MEASURE = HvacTopologySelector::TERMINAL_COOLING_MEASURE
     RECOVERY_MEASURE = HvacTopologySelector::RECOVERY_MEASURE
     HRV_TYPE = 'Heat recovery ventilator'
     # An audited HRV has no latent recovery. Latent 0 is the only modify_existing_heat_recovery
@@ -113,9 +113,8 @@ module BOSS
                     'zone-level binding is not supported.'
       end
       problems << "Expected at most one ventilation configuration, found #{ventilation.length}." if ventilation.length > 1
-      if !ventilation.empty? && conditioning.length == 1 && !ZONE_EQUIPMENT_MEASURES.include?(conditioning.first.measure)
-        problems << "#{ventilation.first.configuration} cannot be added to zones served by " \
-                    "#{conditioning.first.configuration} air loops."
+      if !ventilation.empty? && conditioning.length == 1 && !conditioning.first.air_loop.nil?
+        problems << ventilation_problem(ventilation.first, conditioning.first)
       end
       problems += recovery_problems(recovery, results, conditioning, ventilation, hvac_systems) if !recovery.empty?
       return fallback(problems, notes) if !problems.empty?
@@ -163,6 +162,18 @@ module BOSS
     def self.covered_building_id(premises, document) = PremisesScope.covered_building_id(premises, document)
 
     private
+
+    # Only the central furnace variant of TERMINAL_COOLING_MEASURE builds an air loop, and it serves
+    # every zone in scope (the binder sends all model zones).
+    def ventilation_problem(ventilation, host)
+      if host.measure == TERMINAL_COOLING_MEASURE
+        return "#{ventilation.configuration} cannot be added to #{host.configuration}: the furnace air loop already serves " \
+               'every zone in scope and supplies their outdoor air, and a separate ventilation loop cannot share zones ' \
+               'with an air loop (mapping doc line 96).'
+      end
+
+      "#{ventilation.configuration} cannot be added to zones served by #{host.configuration} air loops."
+    end
 
     # ComStock recovery is model-wide, so it must cover every delivery whose outdoor air the one
     # conditioning configuration's air loops carry (Result#air_loop), with the same whole-building scope.

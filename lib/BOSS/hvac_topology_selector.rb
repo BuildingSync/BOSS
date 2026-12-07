@@ -287,13 +287,15 @@ module BOSS
     # :absent and :guards return descriptions of failed checks. :check returns nil, or a failure as
     # [status, message, configuration override]; a :conflicting_input one joins the guard failures,
     # and any other is reported with its own status once absent and guards pass.
-    # :air_loop (match rows only) is the layout of the outdoor-air air loop the measure builds, where
-    # the planner puts ComStock recovery (Result#air_loop):
+    # :air_loop (match rows only) is the layout of the outdoor-air air loop the measure builds
+    # (Result#air_loop). The planner puts ComStock recovery there, and adds a DOAS or Ventilation Only
+    # configuration only to a match without one (hvac_doas create rejects zones on an air loop):
     #   :per_zone - one loop per zone; ComStock skips loops that serve only Kitchen or Dining zones
     #               (comstock measure.rb:91-98), so those zones get no recovery
     #   :shared   - one loop for all zones, so ComStock covers its kitchen and dining zones
     # Rows without it build no air loop. A PR that promotes a mapping-gap air-loop row (electric
-    # reheat, Chilled Beam) sets the role then, with a recovery spec.
+    # reheat, Chilled Beam) sets the role then, with recovery and DOAS specs; without it the planner
+    # would add a DOAS to the row's air loop.
     AIR_LOOP_LAYOUTS = [:per_zone, :shared].freeze
     DELIVERY_RULES = [
       {
@@ -1881,6 +1883,7 @@ module BOSS
       raise ArgumentError, "Unknown status #{status.inspect}" unless STATUSES.include?(status)
       raise ArgumentError, "Unknown basis #{basis.inspect}" unless basis.nil? || BASES.include?(basis)
       raise ArgumentError, 'blocking must be nil or false' unless blocking.nil? || blocking == false
+
       unless air_loop.nil?
         raise ArgumentError, 'Only a match can carry an air loop' if status != :match
         unless AIR_LOOP_LAYOUTS.include?(air_loop[:layout]) && !Array(air_loop[:delivery_ids]).empty?

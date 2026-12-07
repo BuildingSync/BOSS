@@ -22,9 +22,9 @@ RSpec.describe BOSS::BaselineHvacPlanner do
   result = ->(**members) { BOSS::HvacTopologySelector::Result.new(hvac_system_id: 'HVAC-1', **defaults, **members) }
   hvac_systems = REXML::Document.new('<HVACSystems/>').root
 
-  def plan_for(results, systems, template = '90.1-2019')
+  def plan_for(results, systems, template = '90.1-2019', operation: 'create')
     selector = instance_double(BOSS::HvacTopologySelector, select: results)
-    described_class.new(selector:).plan(systems, template)
+    described_class.new(selector:).plan(systems, template, operation:)
   end
 
   it 'plans whole-building create steps, ventilation last, then sizing' do
@@ -47,7 +47,8 @@ RSpec.describe BOSS::BaselineHvacPlanner do
                            /missing_input.*family-level/],
     'two conditioning configurations' => [[{}, { measure: 'hvac_pthp', group_key: [:delivery, 'D-2'] }], :systems, '90.1-2019',
                                           /one conditioning configuration, found 2/],
-    'ventilation on air-loop HVAC' => [[{ measure: 'hvac_warm_air_furnace', configuration: 'Furnace' },
+    'ventilation on air-loop HVAC' => [[{ measure: 'hvac_warm_air_furnace', configuration: 'Furnace',
+                                          air_loop: { layout: :per_zone, delivery_ids: ['D-1'] } },
                                         { measure: 'hvac_doas', configuration: 'DOAS', group_key: [:other, 'O-1'] }],
                                        :systems, '90.1-2019', /DOAS cannot be added.*Furnace/],
     'zone-linked premises' => [[{ premises: [{ type: 'ThermalZone', id: 'TZ-1' }] }], :systems, '90.1-2019',
@@ -59,6 +60,71 @@ RSpec.describe BOSS::BaselineHvacPlanner do
       expect(plan.status).to eq(:fallback)
       expect(plan.steps).to be_empty
       expect(plan.messages.join("\n")).to match(message)
+    end
+  end
+
+  describe 'ventilation beside heating with terminal cooling' do
+    terminal = 'hvac_heating_with_terminal_cooling'
+    ventilation = { 'hvac_doas' => 'Dedicated Outdoor Air System', 'hvac_ventilation_only' => 'Ventilation Only' }
+    # The pair (or the hot-water PTAC coil row) for a heating_source; only the furnace builds an air loop.
+    pair = lambda do |source|
+      air_loop = source == 'central_gas_furnace' ? { layout: :shared, delivery_ids: ['D-H'] } : nil
+      result.call(measure: terminal, configuration: "#{source} pair", group_key: [:delivery_pair, 'D-H', 'D-C'],
+                  record_ids: ['D-H', 'D-C'], measure_arguments: { 'heating_source' => source }, air_loop:)
+    end
+    vent = ->(measure) { result.call(measure:, configuration: ventilation[measure], group_key: [:other, 'O-1']) }
+
+    ['electric_baseboard', 'hot_water_baseboard', 'hot_water_ptac_coil'].product(ventilation.keys).each do |source, measure|
+      it "plans #{source} with #{measure}: the pair, then ventilation, then sizing" do
+        plan = plan_for([vent.call(measure), pair.call(source)], hvac_systems)
+
+        expect(plan.status).to eq(:topology), plan.messages.join("\n")
+        expect(plan.steps.map { |step| step[:arguments].values_at(:topology_measure, :operation).compact }).to eq(
+          [[terminal, 'create'], [measure, 'create'], []]
+        )
+        expect(plan.steps.last[:measure_dir_name]).to eq('apply_standard_hvac_sizing_and_efficiency')
+        expect(plan.steps.first[:arguments][:topology_arguments_json]).to eq(JSON.generate('heating_source' => source))
+      end
+    end
+
+    ventilation.each do |measure, name|
+      it "falls back for the central furnace pair with #{measure}, saying why" do
+        plan = plan_for([pair.call('central_gas_furnace'), vent.call(measure)], hvac_systems)
+
+        expect(plan.status).to eq(:fallback)
+        expect(plan.messages).to eq(["#{name} cannot be added to central_gas_furnace pair: the furnace air loop already serves " \
+                                     'every zone in scope and supplies their outdoor air, and a separate ventilation loop ' \
+                                     'cannot share zones with an air loop (mapping doc line 96).'])
+      end
+    end
+
+    ['central_gas_furnace', 'electric_baseboard', 'hot_water_baseboard', 'hot_water_ptac_coil'].each do |source|
+      it "falls back as not_mappable for #{source} with operation replace" do
+        plan = plan_for([pair.call(source)], hvac_systems, operation: 'replace')
+
+        expect(plan.status).to eq(:fallback)
+        expect(plan.messages.join("\n")).to match(/\(not_mappable\): #{terminal} can only create .*operation 'replace' is not supported\./)
+      end
+    end
+
+    # The gate is Result#air_loop. Before it, ventilation was allowed only beside hvac_ptac, hvac_pthp,
+    # hvac_four_pipe_fan_coil and hvac_vrf. Every selector match row and pair half keeps that answer,
+    # apart from the heating_with_terminal_cooling sources that build no air loop.
+    it 'allows ventilation beside every match without an air loop: the old zone-equipment list plus the terminal-cooling sources' do
+      before = ['hvac_ptac', 'hvac_pthp', 'hvac_four_pipe_fan_coil', 'hvac_vrf']
+      rows = BOSS::HvacTopologySelector::DELIVERY_RULES.select { |rule| rule[:status] == :match }
+      halves = BOSS::HvacTopologySelector::TERMINAL_COOLING_HALVES.except(:cooling)
+      candidates = rows.map { |rule| [rule[:configuration], rule[:measure], rule[:air_loop]] } +
+                   halves.map { |name, half| [name, terminal, half[:air_loop]] }
+      allowed = candidates.to_h do |configuration, measure, layout|
+        host = result.call(measure:, configuration:, air_loop: layout && { layout:, delivery_ids: ['D-1'] })
+        [configuration, plan_for([host, vent.call('hvac_doas')], hvac_systems).topology?]
+      end
+
+      expect(allowed).to eq(rows.to_h { |rule| [rule[:configuration], before.include?(rule[:measure])] }
+                              .merge('PTAC with hot water coil' => true, 'central_gas_furnace' => false,
+                                     'electric_baseboard' => true, 'hot_water_baseboard' => true))
+      expect(allowed.count { |_, ok| !ok }).to eq(6)
     end
   end
 
