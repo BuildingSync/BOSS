@@ -12,6 +12,15 @@ require 'BOSS/hvac_configuration_matcher'
 module BOSS
   # Builds the OSW step for a matched HvacConfigurationMatcher result, binding its premises to model zones.
   #
+  # Role: step 2 of BaselineHvacPlanner#plan (step 1 is HvacConfigurationMatcher#match).
+  # In: one configuration (a matcher Result whose premises the planner has merged), the operation,
+  #   the standards template, and optionally the exact model zone names.
+  # Out: a Binding. :bound carries one apply_hvac_topology_to_zone_scope step; any other status
+  #   carries the reason, and the planner then falls back.
+  # Called by: BaselineHvacPlanner#plan only, once per conditioning or ventilation configuration.
+  #   It does not log; the planner reports what it returns.
+  # Flowchart: docs/L200-baseline-HVAC-flowcharts/l200_flow_3_step_builder.mmd.
+  #
   # BOSS baseline geometry is generated (create_bar_from_building_type_ratios), so model zones
   # have no BuildingSync IDs. Whole-building premises resolve to every model zone at run time
   # through buildingsync-measures-gem apply_hvac_topology_to_zone_scope. Other premises bind only
@@ -21,6 +30,8 @@ module BOSS
   class HvacStepBuilder
     BINDING_MEASURE = 'apply_hvac_topology_to_zone_scope'
     WHOLE_BUILDING_PREMISES = ['Building', 'Site', 'Facility'].freeze
+    # Templates the split HVAC measures support. BaselineHvacPlanner#plan checks the template against
+    # this list before step 1 and falls back when it is not here; build raises for any other.
     STANDARDS_TEMPLATES = ['DOE Ref Pre-1980', 'DOE Ref 1980-2004', '90.1-2004', '90.1-2007', '90.1-2010',
                            '90.1-2013', '90.1-2016', '90.1-2019'].freeze
     OPERATIONS = ['create', 'replace'].freeze

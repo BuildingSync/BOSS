@@ -13,6 +13,15 @@ module BOSS
   # Matches detailed BuildingSync HVACSystem data to split HVAC topology measures using
   # the predicates in buildingsync-measures-gem docs/HVAC_MAPPING_AND_MIGRATION.md.
   #
+  # Role: step 1 of BaselineHvacPlanner#plan (step 2 is HvacStepBuilder#build).
+  # In: an HVACSystems element and the modeled building (PremisesScope). It reads the XML only;
+  #   it needs no model and no template.
+  # Out: an Array of Result. A match names the configuration, its topology measure and measure
+  #   arguments, and its premises; any other status carries the reason it does not match.
+  # Called by: BaselineHvacPlanner#plan, which filters, groups and checks the results.
+  #   It does not log; the planner reports what it returns.
+  # Flowchart: docs/L200-baseline-HVAC-flowcharts/l200_flow_1_matcher.mmd.
+  #
   # Every conditioning Delivery and every OtherHVACSystem is covered by exactly one Result, so no
   # constituent is dropped; a heating_with_terminal_cooling configuration covers its heating-only and
   # cooling-only PTAC deliveries. An economizer-only delivery folded into its central delivery

@@ -14,6 +14,15 @@ module BOSS
   #
   # This is the single seam for premises scope: the modeled-building helper (ModeledBuilding,
   # modeled_building) lives here, and callers pass its result along rather than looking up Buildings.
+  #
+  # Role: a helper for BaselineHvacPlanner#plan and its step 1 (HvacConfigurationMatcher#match);
+  # not a step itself.
+  # In: LinkedPremises references, the BuildingSync document, and the modeled building.
+  # Out: normalized premises (premises that cover the modeled building become that Building),
+  #   comparison keys and overlap checks, and reasons when premises name a building BOSS does not model.
+  # Called by: HvacConfigurationMatcher#match (pairing and scope keys) and BaselineHvacPlanner#plan
+  #   (the default modeled building, merging premises per configuration, identity_problems).
+  #   It does not log.
   module PremisesScope
     # Premise types that cover a whole building (as HvacStepBuilder::WHOLE_BUILDING_PREMISES binds them).
     WHOLE_BUILDING_TYPES = ['Building', 'Site', 'Facility'].freeze

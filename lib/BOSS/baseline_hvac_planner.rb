@@ -15,6 +15,16 @@ module BOSS
   # Decides whether the baseline builds HVAC from split topology measures or keeps
   # create_typical_building_from_model HVAC.
   #
+  # Role: the whole baseline-HVAC pipeline. #plan runs step 1 (HvacConfigurationMatcher#match) and
+  # step 2 (HvacStepBuilder#build), with the checks between and after them.
+  # In: the facility HVACSystems element, the standards template, the HVACSystem IDs to leave out
+  #   (proposed systems), and the modeled building (PremisesScope).
+  # Out: a Plan. :topology carries the ordered OSW steps (one per configuration, then sizing and any
+  #   recovery steps); :fallback carries the reasons. Both carry the notes.
+  # Called by: Boss.plan_baseline_hvac (boss.rb), which also calls proposed_system_ids. Boss puts the
+  #   steps in the baseline OSW and writes the plan to baseline/hvac_mapping_report.json.
+  # Flowchart: docs/L200-baseline-HVAC-flowcharts/l200_flow_2_planner.mmd.
+  #
   # Every step-builder step resolves to all model zones, so a topology plan allows one
   # conditioning configuration plus, only when it builds no air loop (Result#air_loop nil), one
   # ventilation configuration (DOAS create rejects zones already on an air loop).
