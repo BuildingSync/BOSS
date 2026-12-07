@@ -294,6 +294,17 @@ RSpec.describe BOSS::BaselineHvacPlanner do
 
     def section_links(*ids) = "<Section>#{ids.map { |id| "<LinkedSectionID IDref='#{id}'/>" }.join}</Section>"
 
+    def site_link(id) = "<Site><LinkedSiteID IDref='#{id}'/></Site>"
+
+    def facility_link(id) = "<Facility><LinkedFacilityID IDref='#{id}'/></Facility>"
+
+    # Adds a copy of the fixture's PTAC HVACSystem-1 with fresh IDs (HVACSystem-2), linked to premises.
+    def add_twin(doc, premises)
+      xml = find(doc, '//HVACSystem').to_s.gsub(/\b(HVACSystem|HeatingSource|CoolingSource|Delivery)-1\b/, '\\1-2')
+      twin = find(doc, '//HVACSystems').add_element(element(xml))
+      set_premises(twin, premises)
+    end
+
     # Plans as boss.rb does (plan_baseline_hvac).
     def plan_as_boss(doc)
       reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
@@ -327,6 +338,43 @@ RSpec.describe BOSS::BaselineHvacPlanner do
           spec.set_premises(cooling, spec.section_links('Section-office'))
           spec.add_building(doc, "<Building ID='B-2'/>")
         end
+      end,
+      # Item 5: premises that cover the modeled building normalize to that Building.
+      'two PTAC HVACSystems, one on the modeled Building and one on its Section-office' => lambda do |spec|
+        spec.load_fixture.tap do |doc|
+          spec.set_premises(spec.find(doc, '//HVACSystem'), spec.building_link(modeled))
+          spec.add_twin(doc, spec.section_links('Section-office'))
+        end
+      end,
+      'two PTAC HVACSystems, one on the modeled Building and one on its Section-office, beside an empty Building B-2' => lambda do |spec|
+        spec.load_fixture.tap do |doc|
+          spec.set_premises(spec.find(doc, '//HVACSystem'), spec.building_link(modeled))
+          spec.add_twin(doc, spec.section_links('Section-office'))
+          spec.add_building(doc, "<Building ID='B-2'/>")
+        end
+      end,
+      'one HVACSystem linking the modeled Building and its Section-office' => lambda do |spec|
+        spec.load_fixture.tap do |doc|
+          spec.set_premises(spec.find(doc, '//HVACSystem'), spec.building_link(modeled) + spec.section_links('Section-office'))
+        end
+      end,
+      'a Delivery linking the modeled Building and its Section-office' => lambda do |spec|
+        spec.load_fixture.tap do |doc|
+          spec.set_premises(spec.find(doc, '//Delivery'), spec.building_link(modeled) + spec.section_links('Section-office'))
+        end
+      end,
+      'a LinkedBuildingID with FloorAreas, which stays whole-building (recorded default)' => lambda do |spec|
+        spec.load_fixture.tap do |doc|
+          spec.set_premises(spec.find(doc, '//HVACSystem'),
+                            "<Building><LinkedBuildingID IDref='#{modeled}'><FloorAreas><FloorArea><FloorAreaType>Gross</FloorAreaType>" \
+                            '<FloorAreaValue>1000</FloorAreaValue></FloorArea></FloorAreas></LinkedBuildingID></Building>')
+        end
+      end,
+      'the PTAC on its Site, which holds only the modeled building' => lambda do |spec|
+        spec.load_fixture.tap { |doc| spec.set_premises(spec.find(doc, '//HVACSystem'), spec.site_link('Site-1')) }
+      end,
+      'the PTAC on its Facility, which holds only the modeled building' => lambda do |spec|
+        spec.load_fixture.tap { |doc| spec.set_premises(spec.find(doc, '//HVACSystem'), spec.facility_link('Facility-1')) }
       end
     }.each do |label, build|
       it "plans topology for #{label}" do
@@ -336,6 +384,28 @@ RSpec.describe BOSS::BaselineHvacPlanner do
         expect(plan.status).to eq(:topology), plan.messages.join("\n")
         expect(plan.steps.first[:arguments][:zone_scope]).to eq('all_model_zones')
       end
+    end
+
+    it 'plans recovery for an ERV whose HVACSystem links its one-building Site' do
+      path = File.expand_path('../../files/v2.7.0/Example_ASHRAE_L2_Report_l200_erv.xml', __dir__)
+      doc = REXML::Document.new(File.read(path), ignore_whitespace_nodes: :all)
+      set_premises(find(doc, '//HVACSystem'), site_link(find(doc, '//Site').attributes['ID']))
+      plan = plan_as_boss(doc)
+
+      expect(plan.status).to eq(:topology), plan.messages.join("\n")
+      expect(plan.steps.first[:arguments][:zone_scope]).to eq('all_model_zones')
+      # An energy recovery ventilator is left to ComStock, so no modify_existing_heat_recovery step follows.
+      expect(plan.steps.map { |step| step[:measure_dir_name] }.last(2))
+        .to eq(['apply_standard_hvac_sizing_and_efficiency', 'upgrade_hvac_exhaust_air_energy_or_heat_recovery'])
+    end
+
+    it 'does not read another Building plus its own Section as a whole building' do
+      doc = load_fixture.tap do |d|
+        add_building(d, b2_full)
+        set_premises(find(d, '//HVACSystem'), building_link('Building-2') + section_links('Section-B2'))
+      end
+
+      expect(plan_as_boss(doc).status).to eq :fallback
     end
   end
 

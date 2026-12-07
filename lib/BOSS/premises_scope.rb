@@ -91,20 +91,24 @@ module BOSS
       ModeledBuilding.from(REXML::XPath.first(doc, MODELED_BUILDING_PATH))
     end
 
+    # Premises that cover the modeled building become that Building: a link to the building itself, or
+    # to its Site or Facility when that holds no other Building (ModeledBuilding#covers?), with any of
+    # its Sections beside it; or Section links that cover it (covered_building_id). Only Sections are
+    # absorbed beside a whole-building link; Spaces and ThermalZones keep the premises raw.
+    #
+    # Invariant: the result is either [building.premise] or the input unchanged. normalize never
+    # produces a premise for another building.
     # @param building [ModeledBuilding, nil] the modeled building; nil means none
-    # @return [Array<Hash>] premises, or one Building premise when Section links cover the building
+    # @return [Array<Hash>] premises, or the modeled Building premise when they cover the building
     def self.normalize(premises, document, building: modeled_building(document))
-      linked_buildings = premises.select { |premise| premise[:type] == 'Building' }
-      if linked_buildings.length == 1 && premises.length > 1
-        # A Building link already covers that building's Sections.
-        building_id = linked_buildings.first[:id]
-        section_ids = REXML::XPath.match(document, "//*[local-name()='Building'][@ID='#{building_id}']" \
-                                                   "/*[local-name()='Sections']/*[local-name()='Section']/@ID").map(&:value)
-        others = premises - linked_buildings
-        return linked_buildings if others.all? { |premise| premise[:type] == 'Section' && section_ids.include?(premise[:id]) }
+      return premises if building.nil? || premises.empty?
+
+      whole, rest = premises.partition { |premise| building.covers?(premise) }
+      if whole.empty?
+        return covered_building_id(premises, document, building:) ? [building.premise] : premises
       end
-      building_id = covered_building_id(premises, document, building:)
-      building_id ? [{ type: 'Building', id: building_id }] : premises
+
+      rest.all? { |premise| building.section?(premise) } ? [building.premise] : premises
     end
 
     # @param building [ModeledBuilding, nil] the modeled building; nil means none

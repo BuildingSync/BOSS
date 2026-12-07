@@ -109,6 +109,39 @@ RSpec.describe BOSS::PremisesScope do
       premises = [premise('Space', 'Space-1'), premise('ThermalZone', 'TZ-1')]
       expect(described_class.normalize(premises, document)).to eq premises
     end
+
+    it 'reads premises that cover the modeled building as that Building' do
+      site = premise('Site', 'Site-1')
+      {
+        'its Building plus its own Section' => [[building, sa], document],
+        'its Building plus its one-building Site' => [[building, site], document],
+        'its one-building Site' => [[site], document],
+        'its one-building Facility' => [[premise('Facility', 'F-1')], document],
+        "its Building plus its 'Whole building' Section" => [[building, sw], document(whole: true)],
+        'its Building plus its empty Section' => [[building, premise('Section', 'S-E')], document]
+      }.each do |label, (premises, doc)|
+        expect(described_class.normalize(premises, doc)).to eq([building]), label
+      end
+    end
+
+    it 'keeps premises that do not cover the modeled building, and never reads another building as a whole' do
+      {
+        'a Site that also holds an empty B-2' => [[premise('Site', 'Site-1')], document(second_building: :site)],
+        'a Facility that also holds Site-2' => [[premise('Facility', 'F-1')], document(second_building: :other_site)],
+        'another Site, which holds only B-2' => [[premise('Site', 'Site-2')], document(second_building: :other_site)],
+        'a Site that is not in the file' => [[premise('Site', 'Site-nope')], document],
+        'another Building plus its own Section' =>
+          [[premise('Building', 'B-2'), premise('Section', 'S-X')], document(second_building: :site, b2_sections: true)],
+        'the Building plus a Section of another building' => [[building, premise('Section', 'S-OTHER')], document],
+        'the Building plus a Space' => [[building, premise('Space', 'Space-1')], document]
+      }.each do |label, (premises, doc)|
+        expect(described_class.normalize(premises, doc)).to eq(premises), label
+      end
+    end
+
+    it 'keeps a Building link plus its own Section without a modeled building' do
+      expect(described_class.normalize([building, sa], document, building: nil)).to eq [building, sa]
+    end
   end
 
   describe '.key' do
@@ -130,6 +163,7 @@ RSpec.describe BOSS::PremisesScope do
 
     it 'compares normalized scopes' do
       expect(described_class.key([building, sa], document)).to eq described_class.key([sa, sb], document)
+      expect(described_class.key([premise('Site', 'Site-1')], document)).to eq described_class.key([building, sa], document)
     end
   end
 

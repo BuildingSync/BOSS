@@ -1150,7 +1150,12 @@ module BOSS
     # furnace's own Warm Air Furnace match, since the file describes a pairing that BOSS cannot build.
     def _unpaired_terminal_cooling_result(sys, heating, cooling, key)
       contexts = heating.map(&:first) + cooling
-      describe = ->(x) { "#{x.d.attributes['ID']} (#{_scope_text(key.call(x))})" }
+      # Raw premises first when they differ from the key, so a Site link is not shown only as its Building.
+      describe = lambda do |x|
+        scope = key.call(x)
+        raw = _premises(x.d, sys).uniq.sort_by { |p| [p[:type], p[:id]] }
+        "#{x.d.attributes['ID']} (#{raw == scope ? _scope_text(scope) : "#{_scope_text(raw)}, read as #{_scope_text(scope)}"})"
+      end
       repeated = [heating.map { |x, _| key.call(x) }, cooling.map { |x| key.call(x) }].any? { |list| list.uniq.length < list.length }
       lead = if repeated
                'BOSS cannot tell which heating delivery goes with which PTAC delivery: more than one serves the same premises. ' \
