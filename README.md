@@ -66,10 +66,12 @@ Configurations that can produce a topology baseline:
 | VAV with Hot Water Reheat | `hvac_vav_hw_reheat` |
 | Warm Air Furnace | `hvac_warm_air_furnace` |
 | VRF Terminal Unit | `hvac_vrf` |
+| Separate heating + cooling-only PTAC (central gas furnace, electric or hot-water baseboard) | `hvac_heating_with_terminal_cooling` |
+| PTAC with hot water coil | `hvac_heating_with_terminal_cooling` |
 
-A Ventilation Only (`hvac_ventilation_only`) or Dedicated Outdoor Air System (`hvac_doas`) configuration can be added on top, but only alongside PTAC, PTHP, four-pipe fan coil, or VRF.
+A Ventilation Only (`hvac_ventilation_only`) or Dedicated Outdoor Air System (`hvac_doas`) configuration can be added on top, but only to a conditioning configuration that builds no air loop: PTAC, PTHP, four-pipe fan coil, VRF, PTAC with hot water coil, or electric or hot-water baseboard with cooling-only PTACs. The rooftop, VAV, warm air furnace and central furnace configurations build air loops, and a separate ventilation loop cannot share zones with an air loop (mapping document line 96).
 
-A heat recovery or energy recovery ventilator (`OtherHVACSystem` with `Integration` `Integrated with central air distribution`) is applied after sizing with ComStock's `upgrade_hvac_exhaust_air_energy_or_heat_recovery`. When `Integration` is empty it is inferred as central-air integration if every linked delivery is central air distribution. A zone-equipment delivery that holds only fan-based economizer/reset controls and shares its heating and cooling sources with exactly one central-fan delivery is treated as that delivery's controls. Recovery is supported only with packaged rooftop AC/heat pump, warm air furnace, and the two VAV hot water reheat configurations, must link every conditioning delivery, and must serve the whole building. ComStock chooses ERV or HRV from the climate zone; when the audit records an `Energy recovery ventilator`, the gem's `modify_existing_heat_recovery` (`comstock_erv`) then sets ComStock's ERV effectiveness on every heat exchanger. Mixed HRV and ERV records fall back, and audited effectiveness values are not transferred. Stand-alone or local-air recovery falls back.
+A heat recovery or energy recovery ventilator (`OtherHVACSystem` with `VentilationType` `Heat recovery ventilator` or `Energy recovery ventilator` and `Integration` `Integrated with central air distribution`) is applied after sizing with ComStock's `upgrade_hvac_exhaust_air_energy_or_heat_recovery`. buildingsync-measures-gem has no measure for it (mapping document row 83), so this is BOSS policy: a warning note, and a fallback with `--no-allow_approximations`. When `Integration` is empty it is inferred as central-air integration if every linked delivery is central air distribution. A zone-equipment delivery that holds only fan-based economizer/reset controls and has the same heating and cooling source references as exactly one central-fan delivery is treated as that delivery's controls (also a policy note). Recovery needs a conditioning configuration that builds an air loop with outdoor air: packaged rooftop AC or heat pump, warm air furnace, the two VAV hot water reheat configurations, or the central furnace with cooling-only PTACs. It must link every delivery whose air loop carries outdoor air, and recovery and conditioning must both serve the whole building. For the central furnace with cooling-only PTACs, link the furnace delivery only (see below). Recovery cannot be combined with a separate DOAS or ventilation-only configuration. ComStock chooses ERV or HRV from the climate zone. For an audited `Heat recovery ventilator`, the gem's `modify_existing_heat_recovery` then sets latent effectiveness to 0 on every heat exchanger; an audited `Energy recovery ventilator` keeps ComStock's choice. Mixed HRV and ERV records fall back, and audited effectiveness values are not transferred. ComStock adds no recovery in restaurant building types (BOSS notes that the baseline has no audited recovery) or to air loops that serve only kitchen or dining zones; with one packaged unit per zone, those zones get none. Stand-alone recovery, recovery on a DOAS or ventilation-only unit, and recovery with any other `Integration` fall back.
 
 Recognized but not yet mapped (always fall back): Packaged Rooftop VAV with Electric Reheat, VAV with Electric Reheat, Water Loop Heat Pump, Ground Source Heat Pump, Chilled Beam, and hydronic radiant systems.
 
@@ -77,29 +79,59 @@ BOSS also falls back when:
 
 - any selected `HVACSystem` does not match a supported configuration;
 - there is not exactly one conditioning configuration, or there is more than one ventilation configuration;
-- ventilation is paired with a conditioning type that does not allow it;
+- ventilation is added to a conditioning configuration that builds an air loop;
+- heating-only and cooling-only PTAC deliveries cannot be paired (the reason names them);
 - the template is not supported;
 - a system's premises are scoped to specific zones rather than the whole building (the baseline binds topologies to all model zones only).
 
 On fallback, BOSS uses the `system_type` mapping below with `add_hvac` set to `true`, and logs a warning explaining why.
 
-#### Central furnace with cooling-only PTACs
+#### Separate heating with cooling-only PTACs
 
-An HVACSystem whose heating and cooling are delivered separately maps to the gem's `hvac_heating_with_terminal_cooling` measure (`heating_source` `central_gas_furnace`). This is read from standard BuildingSync elements only:
+The gem's `hvac_heating_with_terminal_cooling` measure builds heating and cooling-only PTACs together, in zones that have no HVAC. BOSS maps two shapes to it, read from standard BuildingSync elements only.
 
-- one Delivery with `CentralAirDistribution` that references only a gas `Furnace` HeatingSource (`HeatingMedium` `Air`);
-- one Delivery with `ZoneEquipment` that references only a CoolingSource whose `DXSystemType` is `Packaged terminal air conditioner (PTAC)`;
-- both serve the same premises. A `MechanicalVentilation` record without a `VentilationType` linked only to these deliveries is treated as an annotation.
+**A heating-only Delivery and a cooling-only PTAC Delivery** on the same premises, in the same HVACSystem, form one configuration. The heating Delivery sets `heating_source`:
 
-The heating-only Delivery may instead be `ZoneEquipment/Convection` with `ConvectionType` `Perimeter baseboard`, heated by `ElectricResistance` (`electric_baseboard`) or by a `SourceHeatingPlantID` whose plant has `Boiler/BoilerType` `Hot water` (`hot_water_baseboard`, `boiler_fuel` from the plant `PrimaryFuel`). A single `ZoneEquipment` Delivery that references both the PTAC CoolingSource and such a hot-water HeatingSource maps to `hot_water_ptac_coil`.
+- `central_gas_furnace`: `CentralAirDistribution`, with a natural gas `Furnace` HeatingSource (`HeatingMedium` `Air`). When present, `AirDeliveryType` must be `Central fan`, `TerminalUnit` `CAV terminal box no reheat`, `ReheatSource` `None`, `FurnaceType` `Warm air` or `Other`, `HeatingAndCoolingSystems/ZoningSystemType` `Single zone` or `Multi zone`, and the HeatingSource `Quantity` 1, since the measure builds one shared furnace air loop. `ReheatPlantID` and a `FanBasedDistributionType` must be absent.
+- `electric_baseboard`: `ZoneEquipment/Convection` with `ConvectionType` `Perimeter baseboard`, heated by `ElectricResistance` (`PrimaryFuel` `Electricity` and `HeatingMedium` `Air` when present).
+- `hot_water_baseboard`: the same baseboard Delivery, heated through `SourceHeatingPlantID` by a plant with `Boiler/BoilerType` `Hot water` (`HeatingMedium` `Hot water` and plant and boiler `Quantity` 1 when present).
 
-See `spec/files/v2.7.0/l200_hvac/Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml`, which restates the user-defined fields of `spec/files/v2.7.0/Example_NYC_Energy_Efficiency_Report_Property_2.xml` as standard elements. BOSS writes `baseline/hvac_mapping_report.json` with the plan status, the HVAC steps, and the messages. Add `--require_l200` (`require_l200: true`) to raise an error instead of falling back.
+The cooling-only Delivery is `ZoneEquipment` with no `Convection`, `Radiant`, `Other` or `FanBasedDistributionType`, and its CoolingSource is a packaged, air-cooled DX unit with `DXSystemType` `Packaged terminal air conditioner (PTAC)` (`PrimaryFuel` `Electricity` and `CoolingMedium` `Air` or `Refrigerant` when present). A baseboard Delivery that also has `Radiant`, `Other` or a `FanBasedDistributionType`, such as a radiant floor or a four-pipe fan coil, is not paired: in both encodings below, the reason names the extra element as "must be absent".
+
+Encoding: mapping document line 38 requires both source references on every Delivery, so the heating Delivery references a CoolingSource with `NoCooling`, and the PTAC Delivery a HeatingSource with `NoHeating`. This explicit form is a plain match. A Delivery that omits `CoolingSourceID` or `HeatingSourceID` is also read as heating-only or cooling-only, but that is BOSS policy: a warning note, and missing input that blocks with `--no-allow_approximations`.
+
+Matching:
+
+- Premises are compared after normalization: Section links that cover the building count as the Building.
+- A heating Delivery and a PTAC Delivery on equal premises pair one-to-one. The deliveries left over form one configuration when the heating deliveries share one `heating_source`, both sides serve the same premises in total, and a side with several deliveries splits them into distinct Sections (not the `Whole building` Section), Spaces or ThermalZones. In one HVACSystem, every central furnace configuration must use the same furnace HeatingSource, and every hot-water baseboard configuration the same boiler plant: the measure builds one furnace loop or one boiler loop per call.
+- Configurations on overlapping premises block, since two configurations cannot serve the same zones (mapping document line 97). The reason names the pairs and says to combine the deliveries that serve the same zones, or to link each pair to distinct premises.
+- When heating and PTAC deliveries are left over on both sides, they block together, with a reason that names them and their premises. A Delivery left over on one side gets its own result; when that result blocks, the reason also says why it was not paired. (A furnace Delivery with `NoCooling` and `ZoningSystemType` `Single zone` can still match Warm Air Furnace on its own.) A heating Delivery and a PTAC Delivery in different HVACSystems are not paired; the reason says to put them in one HVACSystem.
+
+`boiler_fuel` comes from the plant's `PrimaryFuel`, else the HeatingSource's; when both are present they must agree, and every heating Delivery of a configuration must have the same fuel. Supported fuels are `Natural gas`, `Electricity`, `Fuel oil no 2`, and `Propane` or `Liquid propane`. A missing or `Unknown` fuel blocks as missing input (BOSS does not assume natural gas). District steam or hot water, and any other fuel such as `Fuel oil no 1`, fall back with a reason that names the fuel.
+
+**A PTAC with hot water coil** is one `ZoneEquipment` Delivery, with no `Convection`, `Radiant`, `Other` or `FanBasedDistributionType`, that references the PTAC CoolingSource and a hot-water boiler HeatingSource as for `hot_water_baseboard`. It maps to `hot_water_ptac_coil`, with the same `boiler_fuel` rules.
+
+The mapping document's rows 72-74 predate the measure and still call these configurations not mappable; the measures-gem measure README documents them. BOSS therefore treats the explicit form and the hot water coil as plain matches, also with `--no-allow_approximations`.
+
+What the baseline builds: the central furnace option builds one constant-volume gas furnace air loop that serves every zone and supplies their outdoor air, plus one cooling-only PTAC per zone that does not ventilate. The baseboard options build a baseboard and a cooling-only PTAC in every zone, with a new boiler loop for hot water, and the PTACs supply the outdoor air unless a DOAS or ventilation-only configuration is also planned. The hot water coil option puts a hot-water coil in each PTAC, on a new boiler loop. These go into every model zone, including zones without a thermostat. A recorded `Quantity` other than 1 on the baseboard HeatingSource or the PTAC CoolingSource is reported as not transferred.
+
+With other records:
+
+- DOAS and Ventilation Only: allowed with the baseboard options and the hot water coil. They fall back with the central furnace, whose air loop already supplies the outdoor air of every zone (mapping document line 96).
+- Heat or energy recovery: only on the central furnace loop. Link the HRV/ERV to the furnace Delivery only (to every furnace Delivery when several share one furnace). The PTACs take no outdoor air in the model, so recovery linked to a PTAC Delivery falls back with that advice. The baseboard options and the hot water coil build no air loop, so recovery falls back with them.
+- An economizer-only Delivery is read as the furnace Delivery's controls only when it has the same source references. Beside an explicit-form furnace it must reference the furnace HeatingSource and the `NoCooling` CoolingSource; one that references only the furnace HeatingSource is not folded and falls back with "Missing Delivery/CoolingSourceID".
+- A `MechanicalVentilation` record with no `VentilationType`, or `None`, linked to these deliveries is a non-blocking note (mapping document row 89), as with every configuration.
+- The measure only creates HVAC, so operation `replace` is not supported. `write_baseline_osw` always creates; a planner call with `operation: 'replace'` falls back with a reason that says so.
+
+See `spec/files/v2.7.0/l200_hvac/Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml`, which restates the user-defined fields of `spec/files/v2.7.0/Example_NYC_Energy_Efficiency_Report_Property_2.xml` as standard elements in the explicit form, and the generated `l200_electric_baseboard_ptac.xml`, `l200_hot_water_baseboard_ptac.xml` and `l200_ptac_hot_water_coil.xml` beside it.
+
+BOSS writes `baseline/hvac_mapping_report.json` with the plan status, the `allow_approximations` setting, the HVAC steps, the fallback reasons and the notes. Add `--require_l200` (`require_l200: true`) to raise an error instead of falling back; the error lists the fallback reasons, and no OSW or report is written.
 
 ```bash
 bundle exec boss write_baseline_osw my_buildingsync.xml -o ./output_dir --require_l200
 ```
 
-Integration simulations currently cover the packaged rooftop heat pump, with and without recovery (`Example_ASHRAE_L2_Report_l200_erv.xml`, an edited derivative of `Example_ASHRAE_L2_Report.xml`); the other configurations are covered by unit specs.
+Integration simulations (`spec/tests/integration/write_and_run_osws_spec.rb`) run the packaged rooftop heat pump without recovery (`example-smalloffice-level2.xml` and `example-smalloffice-level2-built-2012.xml`) and with recovery (`Example_ASHRAE_L2_Report_l200_erv.xml`, an edited derivative of `Example_ASHRAE_L2_Report.xml`), and every fixture in `spec/files/v2.7.0/l200_hvac` except `l200_electric_baseboard_ptac.xml` and `l200_ptac_hot_water_coil.xml`. Unit specs cover those two and the other cases.
 
 ## OpenStudio Compatibility Version
 
@@ -188,7 +220,7 @@ bundle exec boss help [COMMAND]
 - `-v`, `--standard_version` (optional): modeling standard used by BOSS, such as `ASHRAE90.1` or `CaliforniaTitle24` (defaults to `ASHRAE90.1`)
 - `-r`, `--run` (optional, `write_baseline_osw` only): run the baseline workflow after writing the OSW
 - `--require_l200` (optional, `write_baseline_osw` only): fail instead of falling back to `create_typical_building_from_model` HVAC when the BuildingSync HVAC records cannot be mapped to the split HVAC measures
-- `--[no-]allow_approximations` (optional, `write_baseline_osw` only, default on): accept HVAC records that BOSS models by policy or as an approximation, such as ComStock heat or energy recovery, and log them as warnings. `--no-allow_approximations` keeps the mapping document's blocking rules for those records. Records that name no separate ventilation equipment or integrate outdoor air with the conditioning system do not block when their `LinkedDeliveryIDs` resolve to conditioned deliveries (mapping document rows 88 and 89). Every note is listed in `baseline/hvac_mapping_report.json`. Combine `--no-allow_approximations --require_l200` for a run that uses the audited HVAC exactly as the mapping document allows, or fails
+- `--[no-]allow_approximations` (optional, `write_baseline_osw` only, default on): accept HVAC records that BOSS models by policy or as an approximation, such as ComStock heat or energy recovery, and log them as warnings. `--no-allow_approximations` keeps the mapping document's blocking rules for those records. Records that name no separate ventilation equipment or integrate outdoor air with the conditioning system do not block when their `LinkedDeliveryIDs` resolve to conditioned deliveries (mapping document rows 88 and 89). Every note is listed in `baseline/hvac_mapping_report.json`. Combine `--no-allow_approximations --require_l200` for a run that uses the audited HVAC exactly as the mapping document and the measures-gem measure READMEs allow, or fails
 
 ### CLI Example: Write a baseline OSW
 

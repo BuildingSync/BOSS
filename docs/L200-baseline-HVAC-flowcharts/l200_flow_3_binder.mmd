@@ -1,7 +1,10 @@
 flowchart TD
   IN(["HvacTargetBinder.bind(result, operation, standards_template, zone_names)"]) --> T{"Result is match?<br/>(operation and template already<br/>validated by the planner)"}
   T -- no --> MI["Return the result's status and messages"]
-  T -- yes --> Z{"zone_names given?"}
+  T -- yes --> CO{"operation create, or measure not in<br/>CREATE_ONLY_MEASURES?"}
+  CO -- "no: replace on hvac_heating_with_terminal_cooling" --> NMB["not_mappable: operation 'replace'<br/>is not supported"]
+  NMB --> FB
+  CO -- yes --> Z{"zone_names given?"}
   Z -- yes --> EX["zone_scope = explicit_zone_names"]
   Z -- no --> WB{"Premises present and all Building / Site / Facility?<br/>(generated geometry has no BuildingSync zone IDs)"}
   WB -- no --> MI2["missing_input: only whole-building<br/>premises can bind"]
