@@ -98,10 +98,12 @@ The table below maps in detail the BuildingSync XML data to measure inputs. Note
 |                                        | add_swh                 |                                           | Hard Coded to to true                                                                                  |
 |                                        | add_hvac                |                                           | Hard Coded to to true                                                                                  |
 | [SetLightingLoadsByLPD]                |                         |                                           |                                                                                                                                   |
-|                                        | lpd                     | get_total_installed_power                 | `/InstalledPower` in ALL instances of `.../Systems/LightingSystems/LightingSystem`                                                                                   |
+|                                        | lpd                     | get_total_installed_power                 | `/InstalledPower` in all instances of `.../Systems/LightingSystems/LightingSystem` except those a measure proposes (see below)                                                                                   |
 | [set_electric_equipment_loads_by_epd]  |                         |                                           |                                                                                                                                   |
-|                                        | epd                     | get_total_weighted_average_load           | `/WeightedAverageLoad` in ALL instances of `.../Systems/PlugLoads/PlugLoad`                                                    |
+|                                        | epd                     | get_total_weighted_average_load           | `/WeightedAverageLoad` in all instances of `.../Systems/PlugLoads/PlugLoad` except those a measure proposes (see below)                                                    |
 | [openstudio_results]                   |                         |                                                                                                                                   |
+
+Proposed systems are left out of the baseline lighting and plug loads. A system is proposed when a `.../Measures/Measure` names it as `AlternativeSystemReplacement`, `ModifiedSystem` or `AlternativeSystemAdded` and does not also name it as `ExistingSystemReplaced`, `ExistingSystemAffected` or `ExistingSystemRemoved`. Measures whose `ImplementationStatus` is `Completed`, `MV` or `Verified` are already installed and propose nothing. If an existing system has no `InstalledPower` (or `WeightedAverageLoad`), the step is skipped and the log names that system.
 
 
 ## CLI Usage (`boss_cli`)
