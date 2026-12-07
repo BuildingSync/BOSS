@@ -158,9 +158,16 @@ class OSWArgPopulator
     BOSS.BOSS_logger.info("|\t  set to #{template}")
     set_measure_argument.call("template", template)
     # system_type
+    # create_typical ignores system_type when add_hvac is false (the L200 topology path), so the
+    # file's principal type is not read there.
     BOSS.BOSS_logger.info("|\t- setting arg 'system_type'...")
-    system_type = bsync_reader.get_principal_HVAC_system_type || "Inferred"
-    BOSS.BOSS_logger.info("|\t  set to #{system_type}")
+    if add_hvac
+      system_type = bsync_reader.get_principal_HVAC_system_type || "Inferred"
+      BOSS.BOSS_logger.info("|\t  set to #{system_type}")
+    else
+      system_type = 'Inferred'
+      BOSS.BOSS_logger.info("|\t  add_hvac is false, so defaults to '#{system_type}'")
+    end
     set_measure_argument.call("system_type", system_type)
     # hvac_delivery_type
     # htg_src

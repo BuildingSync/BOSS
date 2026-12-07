@@ -328,6 +328,30 @@ RSpec.describe 'BuildingSyncReader' do
   end
 
   describe 'get_principal_HVAC_system_type should' do
+    def principal_type(*types)
+      systems = types.each_with_index.map do |type, i|
+        principal = type ? "<PrincipalHVACSystemType>#{type}</PrincipalHVACSystemType>" : ''
+        "<HVACSystem ID=\"HVACSystem-#{i + 1}\">#{principal}</HVACSystem>"
+      end
+      doc = REXML::Document.new wrap_in_systems("<HVACSystems>#{systems.join}</HVACSystems>")
+      BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).get_principal_HVAC_system_type
+    end
+
+    it 'map the first principal type' do
+      expect(principal_type(nil, 'Packaged Terminal Heat Pump', 'Packaged Rooftop Air Conditioner')).to eq 'PTHP'
+    end
+
+    it 'skip types that have no system_type choice, such as a DOAS listed first' do
+      expect(principal_type('Dedicated Outdoor Air System', 'Packaged Terminal Heat Pump')).to eq 'PTHP'
+      expect(principal_type('Ventilation Only', 'Chilled Beam', 'Other', 'Warm Air Furnace')).to eq 'Forced air furnace'
+      expect(principal_type('Not a BuildingSync type', 'VRF Terminal Unit')).to eq 'VRF'
+    end
+
+    it 'return nil when no type has a system_type choice' do
+      expect(principal_type('Dedicated Outdoor Air System')).to be_nil
+      expect(principal_type(nil)).to be_nil
+      expect(principal_type).to be_nil
+    end
   end
 
   describe 'get_hvac_systems_xml should' do

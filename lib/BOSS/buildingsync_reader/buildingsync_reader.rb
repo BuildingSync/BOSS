@@ -366,7 +366,10 @@ module BOSS
     end
 
     # get principal hvac system type
-    # @return [String]
+    # The first PrincipalHVACSystemType, in document order, that maps to a create_typical_building_from_model
+    # system_type choice. Types that map to no choice ("" in BuildingSyncToOSSystemMaps, such as Dedicated
+    # Outdoor Air System) or are missing from the map are logged and skipped.
+    # @return [String, nil] nil when no HVACSystem has a type that maps to a choice
     def get_principal_HVAC_system_type
       BOSS.BOSS_logger.info("|\t|\t- finding first hvac system with principal hvac system type...")
       # if no hvac systems, return nil
@@ -376,24 +379,33 @@ module BOSS
         return nil
       end
 
-      # find first none nil principal_HVAC_system_type
+      # principal_types in document order
       hvac_systems = hvac_systems.reject {|s| s.class == REXML::Comment}
-      principal_HVAC_system_type = hvac_systems.map {|s| s.elements["#{@ns}PrincipalHVACSystemType/"]&.text}
-      first_principal_HVAC_system_type = principal_HVAC_system_type.find {|x| !x.nil?}
+      principal_types = hvac_systems.map {|s| s.elements["#{@ns}PrincipalHVACSystemType/"]&.text&.strip}.compact
 
-      # if none, return nil, else return mapping
-      if first_principal_HVAC_system_type.nil?
+      # if none, return nil
+      if principal_types.empty?
         BOSS.BOSS_logger.info("|\t|\t  no hvac systems principal hvac system type ")
         return nil
       end
 
-      # map
-      BOSS.BOSS_logger.info("|\t|\t  principal hvac system type: #{first_principal_HVAC_system_type}")
-      BOSS.BOSS_logger.info("|\t|\t- mapping #{first_principal_HVAC_system_type} to measure arg options...")
-      os_principal_HVAC_system_type = BuildingSyncToOSSystemMaps.get_hvac_map[first_principal_HVAC_system_type.to_s]
-      BOSS.BOSS_logger.info("|\t|\t  os principal hvac system type: #{os_principal_HVAC_system_type}")
+      # map: the first type with a measure arg option wins
+      hvac_map = BuildingSyncToOSSystemMaps.get_hvac_map
+      principal_types.each do |principal_type|
+        BOSS.BOSS_logger.info("|\t|\t  principal hvac system type: #{principal_type}")
+        BOSS.BOSS_logger.info("|\t|\t- mapping #{principal_type} to measure arg options...")
+        os_type = hvac_map[principal_type]
+        if os_type.nil? || os_type.empty?
+          BOSS.BOSS_logger.info("|\t|\t  no measure arg option for #{principal_type}; skipped")
+          next
+        end
 
-      return os_principal_HVAC_system_type
+        BOSS.BOSS_logger.info("|\t|\t  os principal hvac system type: #{os_type}")
+        return os_type
+      end
+
+      BOSS.BOSS_logger.info("|\t|\t  no principal hvac system type maps to a measure arg option")
+      return nil
     end
 
     # get sum of /Systems/LightingSystems/LightingSystem/InstalledPower
