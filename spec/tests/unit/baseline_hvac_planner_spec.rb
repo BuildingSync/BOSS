@@ -98,7 +98,7 @@ RSpec.describe BOSS::BaselineHvacPlanner do
       plan = described_class.new(matcher:).plan(hvac_systems, '90.1-2019')
 
       expect(plan.status).to eq(:topology), plan.messages.join("\n")
-      expect(matcher).to have_received(:match).with(hvac_systems, building: have_attributes(id: 'B-1'))
+      expect(matcher).to have_received(:match).with(hvac_systems, building: have_attributes(id: 'B-1'), system_ids: nil)
     end
 
     it 'passes an explicit ModeledBuilding through' do
@@ -107,7 +107,7 @@ RSpec.describe BOSS::BaselineHvacPlanner do
       modeled = BOSS::PremisesScope::ModeledBuilding.from(building_element)
       described_class.new(matcher:).plan(hvac_systems, '90.1-2019', building: modeled)
 
-      expect(matcher).to have_received(:match).with(hvac_systems, building: equal(modeled))
+      expect(matcher).to have_received(:match).with(hvac_systems, building: equal(modeled), system_ids: nil)
     end
 
     it 'converts a Building element, as boss.rb passes BuildingSyncReader#building_xml' do
@@ -116,7 +116,7 @@ RSpec.describe BOSS::BaselineHvacPlanner do
       described_class.new(matcher:).plan(hvac_systems, '90.1-2019', building: building_element)
 
       expect(matcher).to have_received(:match)
-        .with(hvac_systems, building: an_instance_of(BOSS::PremisesScope::ModeledBuilding).and(have_attributes(id: 'B-1')))
+        .with(hvac_systems, building: an_instance_of(BOSS::PremisesScope::ModeledBuilding).and(have_attributes(id: 'B-1')), system_ids: nil)
     end
 
     it 'rejects anything else' do
@@ -952,6 +952,33 @@ RSpec.describe BOSS::BaselineHvacPlanner do
       )
     end
 
+    # Adds a gas furnace HeatingSource that no Delivery references to HVACSystem-1.
+    unused_source = lambda do |systems|
+      sources = REXML::XPath.first(systems, ".//*[local-name()='HeatingSources']")
+      prefix = sources.prefix.empty? ? '' : "#{sources.prefix}:"
+      sources.add_element("#{prefix}HeatingSource", 'ID' => 'HS-Furnace').add_element("#{prefix}HeatingSourceType")
+             .add_element("#{prefix}Furnace")
+      systems
+    end
+    unused_text = 'Unreferenced records (missing_input, unused; HS-Furnace): Not modeled: HS-Furnace is not referenced by any ' \
+                  'Delivery in HVACSystem-1.'
+
+    it 'plans topology for l200_ptac.xml plus an unreferenced HeatingSource, with a WARN note in both approximation modes' do
+      [true, false].each do |allow|
+        plan = described_class.new(allow_approximations: allow).plan(unused_source.call(ptac_with.call('')), '90.1-2013')
+
+        expect(plan.status).to eq(:topology), plan.messages.join("\n")
+        expect(plan.note_entries).to eq([{ level: :warn, basis: :unused, applied: true, text: unused_text }])
+      end
+    end
+
+    it 'keeps the unreferenced-records note on a fallback plan' do
+      plan = described_class.new.plan(unused_source.call(ptac_with.call(record.call('<VentilationType>Other</VentilationType>'))), '90.1-2013')
+
+      expect(plan.status).to eq(:fallback)
+      expect(plan.note_entries).to eq([{ level: :warn, basis: :unused, applied: true, text: unused_text }])
+    end
+
     it 'defaults notes to empty for plans built without them' do
       expect(described_class::Plan.new(status: :fallback, steps: [], messages: []).note_entries).to eq([])
     end
@@ -964,6 +991,57 @@ RSpec.describe BOSS::BaselineHvacPlanner do
 
       expect(plan.status).to eq(:fallback)
       expect(plan.messages.join).to match(/Exhaust air heat .* row 83/)
+    end
+  end
+
+  describe 'ventilation and recovery premises from linked deliveries' do
+    include ModeledBuildingPlanBuilder
+
+    # Moves HVACSystem-1's LinkedPremises onto the given deliveries, as Section-office links.
+    def premises_on(doc, *delivery_ids)
+      sys = find(doc, '//HVACSystem')
+      sys.elements.delete(find(sys, 'LinkedPremises'))
+      delivery_ids.each { |id| set_premises(REXML::XPath.first(sys, ".//*[@ID='#{id}']"), section_links('Section-office')) }
+      doc
+    end
+
+    it 'plans a DOAS that links no premises on the Section its delivery serves' do
+      plan = plan_as_boss(premises_on(load_fixture('l200_pthp_doas.xml'), 'Delivery-1', 'Delivery-V'))
+
+      expect(plan.status).to eq(:topology), plan.messages.join("\n")
+      expect(plan.steps.filter_map { |step| step[:arguments][:topology_measure] }).to eq(['hvac_pthp', 'hvac_doas'])
+    end
+
+    it 'still falls back when the DOAS delivery serves no premises either' do
+      plan = plan_as_boss(premises_on(load_fixture('l200_pthp_doas.xml'), 'Delivery-1'))
+
+      expect(plan.status).to eq(:fallback)
+      expect(plan.messages).to eq(['Dedicated Outdoor Air System (missing_input): Dedicated Outdoor Air System links no premises; ' \
+                                   'only whole-building premises can be bound to generated baseline zones.'])
+    end
+
+    it 'falls back when a DOAS without LinkedPremises takes a Section the building does not bind from its delivery' do
+      doc = load_fixture('l200_pthp_doas.xml')
+      set_premises(REXML::XPath.first(doc, "//*[@ID='Delivery-V']"), section_links('Section-excluded'))
+      plan = plan_as_boss(doc)
+
+      expect(plan.status).to eq(:fallback)
+      expect(plan.messages.join("\n")).to include('Dedicated Outdoor Air System (missing_input): Dedicated Outdoor Air System links ' \
+                                                  'Section Section-excluded; only whole-building premises can be bound')
+    end
+
+    it 'plans integrated recovery that links no premises on the Section its delivery serves' do
+      doc = premises_on(load_fixture('l200_rtu_ac.xml'), 'Delivery-1')
+      sys = find(doc, '//HVACSystem')
+      hrv = "<OtherHVACSystems><OtherHVACSystem ID='Other-HRV'><OtherHVACType><MechanicalVentilation><VentilationType>Heat recovery " \
+            'ventilator</VentilationType></MechanicalVentilation></OtherHVACType><Integration>Integrated with central air distribution' \
+            "</Integration><LinkedDeliveryIDs><LinkedDeliveryID IDref='Delivery-1'/></LinkedDeliveryIDs></OtherHVACSystem></OtherHVACSystems>"
+      sys.insert_after(find(sys, 'HeatingAndCoolingSystems'), element(hrv))
+      plan = plan_as_boss(doc)
+
+      expect(plan.status).to eq(:topology), plan.messages.join("\n")
+      expect(plan.steps.map { |step| step[:measure_dir_name] }.last(2))
+        .to eq(['upgrade_hvac_exhaust_air_energy_or_heat_recovery', 'modify_existing_heat_recovery'])
     end
   end
 
@@ -1052,6 +1130,100 @@ RSpec.describe BOSS::BaselineHvacPlanner do
 
       expect(lines).to include("I |\t- excluding proposed systems...",
                                "I |\t  excluded Proposed-HVAC (ModifiedSystem in M-1; not in include_system_ids)")
+    end
+
+    it 'names each excluded HVACSystem and why when none is left to plan, at INFO' do
+      plan = plan_for([result.call], hvac_systems, exclude_system_ids: ['HVAC-1'])
+      expect(plan.messages).to eq(['No HVACSystem left to plan: HVAC-1 (in exclude_system_ids).'])
+      expect(lines).to include("I |\t  No HVACSystem left to plan: HVAC-1 (in exclude_system_ids).")
+
+      second = result.call.tap { |r| r.hvac_system_id = 'HVAC-2' }
+      plan = plan_for([result.call, second], hvac_systems, include_system_ids: [])
+      expect(plan.messages).to eq(['No HVACSystem left to plan: HVAC-1 (not in include_system_ids), HVAC-2 (not in include_system_ids).'])
+    end
+
+    it 'names the measure that proposes the only HVACSystem when none is left to plan' do
+      path = File.expand_path('../../files/v2.7.0/l200_hvac/l200_ptac.xml', __dir__)
+      doc = REXML::Document.new(File.read(path), ignore_whitespace_nodes: :all)
+      systems = REXML::XPath.first(doc, "//*[local-name()='HVACSystems']")
+      prefix = systems.prefix.empty? ? '' : "#{systems.prefix}:"
+      measure = systems.parent.parent.add_element("#{prefix}Measures").add_element("#{prefix}Measure", 'ID' => 'M-1')
+      ["#{prefix}TypeOfMeasure", "#{prefix}Replacements", "#{prefix}Replacement"]
+        .reduce(measure) { |parent, name| parent.add_element(name) }
+        .add_element("#{prefix}AlternativeSystemReplacement", 'IDref' => 'HVACSystem-1')
+      plan = described_class.new.plan(systems, '90.1-2013', exclude_system_ids: described_class.proposed_system_ids(systems))
+
+      expect(plan.messages).to eq(['No HVACSystem left to plan: HVACSystem-1 (AlternativeSystemReplacement in M-1).'])
+    end
+
+    it 'labels an excluded HVACSystem without an ID' do
+      systems = REXML::XPath.first(REXML::Document.new('<BuildingSync><HVACSystems><HVACSystem/></HVACSystems></BuildingSync>'),
+                                   "//*[local-name()='HVACSystems']")
+      plan = described_class.new.plan(systems, '90.1-2019', include_system_ids: [])
+
+      expect(plan.messages).to eq(['No HVACSystem left to plan: an HVACSystem without an ID (not in include_system_ids).'])
+      expect(lines).to include("I |\t  excluded an HVACSystem without an ID (not in include_system_ids)")
+    end
+
+    it 'keeps "No HVACSystem records." when the HVACSystems element has none' do
+      plan = described_class.new.plan(hvac_systems, '90.1-2019')
+
+      expect(plan.messages).to eq(['No HVACSystem records.'])
+      expect(lines).to include("I |\t  No HVACSystem records.")
+    end
+
+    describe 'fallback level for an HVACSystem with only sources and plants' do
+      sources_only = '<HVACSystem ID="H-1"><HeatingAndCoolingSystems><HeatingSources><HeatingSource ID="HS-1"/></HeatingSources>' \
+                     '</HeatingAndCoolingSystems><Plants><HeatingPlants><HeatingPlant ID="HP-1"/></HeatingPlants></Plants></HVACSystem>'
+      family = '<HVACSystem ID="H-1"><PrincipalHVACSystemType>Packaged Rooftop Air Conditioner</PrincipalHVACSystemType></HVACSystem>'
+      # NoHeating and NoCooling placeholder sources record no equipment, so this is family-level data too.
+      placeholders = '<HVACSystem ID="H-1"><HeatingAndCoolingSystems><HeatingSources><HeatingSource ID="HS-NH"><HeatingSourceType>' \
+                     '<NoHeating/></HeatingSourceType></HeatingSource></HeatingSources><CoolingSources><CoolingSource ID="CS-NC">' \
+                     '<CoolingSourceType><NoCooling/></CoolingSourceType></CoolingSource></CoolingSources></HeatingAndCoolingSystems>' \
+                     '<PrincipalHVACSystemType>Packaged Terminal Air Conditioner</PrincipalHVACSystemType></HVACSystem>'
+      furnace = '<HVACSystem ID="H-1"><HeatingAndCoolingSystems><HeatingSources><HeatingSource ID="HS-F"><HeatingSourceType>' \
+                '<Furnace/></HeatingSourceType></HeatingSource></HeatingSources></HeatingAndCoolingSystems>' \
+                '<PrincipalHVACSystemType>Packaged Rooftop Air Conditioner</PrincipalHVACSystemType></HVACSystem>'
+      systems_for = lambda do |system_xml|
+        REXML::XPath.first(REXML::Document.new("<BuildingSync><HVACSystems>#{system_xml}</HVACSystems></BuildingSync>"),
+                           "//*[local-name()='HVACSystems']")
+      end
+
+      it 'logs the matching-stage fallback at WARN, naming the records' do
+        plan = described_class.new.plan(systems_for.call(sources_only), '90.1-2019')
+
+        expect(plan.messages).to eq(['H-1 (missing_input): HVACSystem has HeatingSource, CoolingSource or plant records (HS-1, HP-1) ' \
+                                     'but no Delivery or OtherHVACSystem records in this HVACSystem; add one that references them to ' \
+                                     'select a topology.'])
+        expect(lines).to include("I |\t|\t- HS-1, HP-1 (H-1): no configuration (missing_input)",
+                                 "W |\t  #{plan.messages.first}")
+      end
+
+      it 'logs the unsupported-template fallback at WARN, and at INFO for family-level data' do
+        described_class.new.plan(systems_for.call(sources_only), 'ComStock 90.1-2019')
+        described_class.new.plan(systems_for.call(family), 'ComStock 90.1-2019')
+        described_class.new.plan(systems_for.call(placeholders), 'ComStock 90.1-2019')
+
+        template = lines.grep(/Template 'ComStock 90.1-2019' is not supported/)
+        expect(template.map { |line| line[0] }).to eq(['W', 'I', 'I'])
+      end
+
+      it 'logs a principal type with only placeholder sources at INFO, as family-level data' do
+        plan = described_class.new.plan(systems_for.call(placeholders), '90.1-2019')
+
+        expect(plan.messages).to eq(['H-1 (missing_input): Only family-level data (Packaged Terminal Air Conditioner); detailed records ' \
+                                     'are required to select a topology.'])
+        expect(lines).to include("I |\t  #{plan.messages.first}")
+      end
+
+      it 'logs a principal type with a furnace source at WARN, naming the principal type' do
+        plan = described_class.new.plan(systems_for.call(furnace), '90.1-2019')
+
+        expect(plan.messages).to eq(['H-1 (missing_input): HVACSystem has HeatingSource, CoolingSource or plant records (HS-F; ' \
+                                     'family-level: Packaged Rooftop Air Conditioner) but no Delivery or OtherHVACSystem records in ' \
+                                     'this HVACSystem; add one that references them to select a topology.'])
+        expect(lines).to include("W |\t  #{plan.messages.first}")
+      end
     end
 
     it 'ends the block with the error when a stage raises' do

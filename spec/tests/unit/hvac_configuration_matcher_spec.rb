@@ -58,12 +58,15 @@ RSpec.describe BOSS::HvacConfigurationMatcher do
       "</HeatingAndCoolingSystems><Plants>#{plants}</Plants>#{others}"
   end
 
-  def match_from(body, prefix: nil, **options)
+  # system_xml carries every plant for every case, so most cases leave plants unreferenced; their
+  # :unused note is dropped unless keep_unused is true (see 'unreferenced sources and plants').
+  def match_from(body, prefix: nil, keep_unused: false, **options)
     ns = prefix ? "xmlns:#{prefix}=\"http://buildingsync.net/schemas/bedes-auc/2019\"" : ''
     xml = "<BuildingSync #{ns}><HVACSystems><HVACSystem ID=\"HVAC-1\">#{body}</HVACSystem></HVACSystems></BuildingSync>"
     xml = xml.gsub(%r{<(/?)([A-Za-z])}, "<\\1#{prefix}:\\2") if prefix
     doc = REXML::Document.new(xml)
-    described_class.new(**options).match(doc.root.elements.to_a.first)
+    results = described_class.new(**options).match(doc.root.elements.to_a.first)
+    keep_unused ? results : results.reject { |result| result.basis == :unused }
   end
 
   exact_cases = {
@@ -249,6 +252,41 @@ RSpec.describe BOSS::HvacConfigurationMatcher do
       expect(result.messages.first).to include('family-level data')
     end
 
+    it 'names the sources and plants of an HVACSystem without deliveries as its records, so it is not family-level' do
+      body = "<HeatingAndCoolingSystems><HeatingSources><HeatingSource ID=\"HS-1\">#{gas_furnace}</HeatingSource></HeatingSources>" \
+             "</HeatingAndCoolingSystems><Plants>#{hydronic_plants}</Plants>" \
+             '<PrincipalHVACSystemType>Packaged Rooftop Air Conditioner</PrincipalHVACSystemType>'
+      results = match_from(body, keep_unused: true)
+      expect(results.length).to eq(1)
+      expect(results.first).to have_attributes(status: :missing_input, record_ids: ['HS-1', 'HP-1', 'CP-1', 'CN-TOWER'], blocking: nil)
+      expect(results.first.messages).to eq(['HVACSystem has HeatingSource, CoolingSource or plant records (HS-1, HP-1, CP-1, CN-TOWER; ' \
+                                            'family-level: Packaged Rooftop Air Conditioner) but no Delivery or OtherHVACSystem records ' \
+                                            'in this HVACSystem; add one that references them to select a topology.'])
+    end
+
+    it 'keeps an HVACSystem whose only sources are NoHeating and NoCooling placeholders family-level' do
+      body = "<HeatingAndCoolingSystems><HeatingSources><HeatingSource ID=\"HS-NH\">#{no_heating}</HeatingSource></HeatingSources>" \
+             "<CoolingSources><CoolingSource ID=\"CS-NC\">#{no_cooling}</CoolingSource></CoolingSources></HeatingAndCoolingSystems>" \
+             '<PrincipalHVACSystemType>Packaged Terminal Air Conditioner</PrincipalHVACSystemType>'
+      results = match_from(body, keep_unused: true)
+      expect(results.length).to eq(1)
+      expect(results.first).to have_attributes(status: :missing_input, record_ids: ['HVAC-1'])
+      expect(results.first.messages).to eq(['Only family-level data (Packaged Terminal Air Conditioner); detailed records are ' \
+                                            'required to select a topology.'])
+    end
+
+    it 'names the sibling HVACSystem that references the plants of a plants-only HVACSystem' do
+      xml = '<BuildingSync><HVACSystems><HVACSystem ID="H-P"><Plants><HeatingPlants><HeatingPlant ID="HP-1"><Boiler/></HeatingPlant>' \
+            '</HeatingPlants></Plants></HVACSystem><HVACSystem ID="H-D"><HeatingAndCoolingSystems><HeatingSources>' \
+            "<HeatingSource ID=\"HS-B\">#{hot_water}</HeatingSource></HeatingSources></HeatingAndCoolingSystems></HVACSystem>" \
+            '</HVACSystems></BuildingSync>'
+      results = described_class.new.match(REXML::Document.new(xml).root.elements.to_a.first)
+      expect(results.first).to have_attributes(hvac_system_id: 'H-P', status: :missing_input, record_ids: ['HP-1'])
+      expect(results.first.messages).to eq(['HVACSystem has HeatingSource, CoolingSource or plant records (HP-1) but no Delivery or ' \
+                                            'OtherHVACSystem records in this HVACSystem; they are referenced from H-D, but BOSS ' \
+                                            'resolves IDs only inside one HVACSystem, so put them in the HVACSystem that uses them.'])
+    end
+
     it 'reports duplicate IDs as conflicting input' do
       body = system_xml.call(**exact_cases['Packaged Terminal Air Conditioner'][1]).sub('CN-AIR"><AirCooled/>', 'HS-1"><AirCooled/>')
       expect(match_from(body).first.status).to eq(:conflicting_input)
@@ -294,6 +332,47 @@ RSpec.describe BOSS::HvacConfigurationMatcher do
     it 'matches ventilation only for supply-only ventilation' do
       results = match_from(with_ventilation.call(other.call(mechanical.call('Supply only'))))
       expect(results.last).to have_attributes(status: :match, measure: 'hvac_ventilation_only')
+    end
+
+    describe 'premises of DOAS, ventilation-only and recovery records' do
+      section = ->(id) { "<LinkedPremises><Section><LinkedSectionID IDref=\"#{id}\"/></Section></LinkedPremises>" }
+      system_premises = '<LinkedPremises><Building><LinkedBuildingID IDref="B-1"/></Building></LinkedPremises>'
+      # The ventilation delivery D-V on Section S-1 instead of ThermalZone TZ-1.
+      on_section = ->(body) { body.sub("<Delivery ID=\"D-V\">#{premises}", "<Delivery ID=\"D-V\">#{section.call('S-1')}") }
+
+      it 'gives a DOAS without LinkedPremises the premises of the delivery it links' do
+        body = on_section.call(with_ventilation.call(other.call(mechanical.call('Dedicated outdoor air system')))) + system_premises
+        expect(match_from(body).last).to have_attributes(status: :match, measure: 'hvac_doas', premises: [{ type: 'Section', id: 'S-1' }])
+      end
+
+      it 'gives a ventilation-only record the union of its linked deliveries premises' do
+        second = "<Delivery ID=\"D-V2\">#{section.call('S-2')}<DeliveryType>#{single_zone_cav}</DeliveryType>" \
+                 '<HeatingSourceID IDref="HS-V"/><CoolingSourceID IDref="CS-V"/></Delivery>'
+        links = '<LinkedDeliveryIDs><LinkedDeliveryID IDref="D-V"/><LinkedDeliveryID IDref="D-V2"/></LinkedDeliveryIDs>'
+        body = on_section.call(with_ventilation.call(other.call(mechanical.call('Supply only'), links:))).sub('</Deliveries>', "#{second}</Deliveries>")
+        expect(match_from(body).last).to have_attributes(status: :match, measure: 'hvac_ventilation_only',
+                                                         premises: [{ type: 'Section', id: 'S-1' }, { type: 'Section', id: 'S-2' }])
+      end
+
+      it "keeps the record's own LinkedPremises, and the HVACSystem's when no link resolves" do
+        doas = on_section.call(with_ventilation.call(other.call(mechanical.call('Dedicated outdoor air system'))))
+        own = doas.sub('<Integration>', "#{section.call('S-9')}<Integration>")
+        expect(match_from(own).last.premises).to eq([{ type: 'Section', id: 'S-9' }])
+        broken = with_ventilation.call(other.call(mechanical.call('Dedicated outdoor air system'),
+                                                  links: '<LinkedDeliveryIDs><LinkedDeliveryID IDref="D-X"/></LinkedDeliveryIDs>'))
+        expect(match_from(broken + system_premises).last).to have_attributes(status: :conflicting_input,
+                                                                             premises: [{ type: 'Building', id: 'B-1' }])
+      end
+
+      it 'gives integrated recovery without LinkedPremises the premises of the delivery it links' do
+        hrv = "<OtherHVACSystems><OtherHVACSystem ID='O-1'><OtherHVACType>#{mechanical.call('Heat recovery ventilator')}</OtherHVACType>" \
+              '<LinkedDeliveryIDs><LinkedDeliveryID IDref="D-1"/></LinkedDeliveryIDs>' \
+              '<Integration>Integrated with central air distribution</Integration></OtherHVACSystem></OtherHVACSystems>'
+        args = exact_cases['Packaged Rooftop Heat Pump'][1].merge(delivery_premises: section.call('S-1'), others: hrv)
+        results = match_from(system_xml.call(**args) + system_premises)
+        expect(results.last).to have_attributes(status: :match, measure: 'upgrade_hvac_exhaust_air_energy_or_heat_recovery',
+                                                premises: [{ type: 'Section', id: 'S-1' }])
+      end
     end
 
     it 'reports conditioned DOAS as not mappable' do
@@ -691,8 +770,7 @@ RSpec.describe BOSS::HvacConfigurationMatcher do
     it 'reads VentilationType Unknown as untyped by policy, and blocks it when approximations are off' do
       body = with_ventilation.call(other.call(mechanical.call('Unknown'), links: conditioning_link))
       expect(match_from(body).last).to have_attributes(status: :missing_input, blocking: false, basis: :policy)
-      doc = REXML::Document.new("<BuildingSync><HVACSystems><HVACSystem ID=\"HVAC-1\">#{body}</HVACSystem></HVACSystems></BuildingSync>")
-      strict = described_class.new(allow_approximations: false).match(doc.root.elements.to_a.first)
+      strict = match_from(body, allow_approximations: false)
       expect(strict.first).to have_attributes(status: :match, measure: 'hvac_ptac')
       expect(strict.last).to have_attributes(status: :missing_input, blocking: nil, basis: nil)
     end
@@ -712,8 +790,7 @@ RSpec.describe BOSS::HvacConfigurationMatcher do
       body = with_recovery.call(recovery.call)
       expect(match_from(body).last).to have_attributes(status: :match, basis: :policy)
       expect(match_from(body).last.messages.join).to include('row 83')
-      doc = REXML::Document.new("<BuildingSync><HVACSystems><HVACSystem ID=\"HVAC-1\">#{body}</HVACSystem></HVACSystems></BuildingSync>")
-      strict = described_class.new(allow_approximations: false).match(doc.root.elements.to_a.first)
+      strict = match_from(body, allow_approximations: false)
       expect(strict.map(&:status)).to eq([:match, :not_mappable])
       expect(strict.last.blocking?).to be true
     end
@@ -779,6 +856,68 @@ RSpec.describe BOSS::HvacConfigurationMatcher do
       expect(halves.keys).to eq ['central_gas_furnace', 'electric_baseboard', 'hot_water_baseboard', :cooling]
       expect(halves.values.reject { |half| [:required, :supersedes, :absent, :guards].all? { |key| half.key?(key) } }).to be_empty
       expect(halves.values.flat_map { |half| half[:supersedes].keys } - described_class::NOT_MAPPABLE_DELIVERY.map(&:first)).to be_empty
+    end
+  end
+
+  describe 'unreferenced sources and plants' do
+    ptac = exact_cases['Packaged Terminal Air Conditioner'][1]
+    unused = ->(results) { results.select { |result| result.basis == :unused } }
+
+    it 'lists the plants no delivery reaches in one non-blocking unused note, in both approximation modes' do
+      [true, false].each do |allow|
+        results = match_from(system_xml.call(**ptac), keep_unused: true, allow_approximations: allow)
+        expect(results.map(&:status)).to eq([:match, :missing_input])
+        expect(results.last).to have_attributes(configuration: 'Unreferenced records', hvac_system_id: 'HVAC-1',
+                                                record_ids: ['HP-1', 'CP-1', 'CN-TOWER'], blocking: false, basis: :unused)
+        expect(results.last.messages).to eq(['Not modeled: HP-1, CP-1, CN-TOWER are not referenced by any Delivery in HVAC-1.'])
+      end
+    end
+
+    it 'follows source, cooling plant and chiller condenser references' do
+      results = match_from(system_xml.call(**exact_cases['VAV with Hot Water Reheat'][1]), keep_unused: true)
+      expect(results.first.status).to eq(:match)
+      expect(unused.call(results).map(&:messages)).to eq([['Not modeled: CN-AIR is not referenced by any Delivery in HVAC-1.']])
+    end
+
+    it 'follows a reheat plant reference' do
+      args = exact_cases['Packaged Rooftop VAV with Hot Water Reheat'][1].merge(heating: gas_furnace)
+      expect(unused.call(match_from(system_xml.call(**args), keep_unused: true)).map(&:record_ids)).to eq([['CP-1', 'CN-TOWER']])
+    end
+
+    it 'lists an extra HeatingSource, but not a NoHeating or NoCooling placeholder' do
+      body = system_xml.call(**ptac, plants: air_condenser)
+                       .sub('</HeatingSources>', "<HeatingSource ID=\"HS-2\">#{gas_furnace}</HeatingSource>" \
+                                                 "<HeatingSource ID=\"HS-NH\">#{no_heating}</HeatingSource></HeatingSources>")
+                       .sub('</CoolingSources>', "<CoolingSource ID=\"CS-NC\">#{no_cooling}</CoolingSource></CoolingSources>")
+      expect(unused.call(match_from(body, keep_unused: true)).map(&:messages))
+        .to eq([['Not modeled: HS-2 is not referenced by any Delivery in HVAC-1.']])
+    end
+
+    it 'names the sibling HVACSystem that references an unused plant' do
+      body = system_xml.call(**ptac)
+      sibling = "<HVACSystem ID=\"HVAC-2\"><HeatingAndCoolingSystems><HeatingSources><HeatingSource ID=\"HS-2\">#{hot_water}" \
+                '</HeatingSource></HeatingSources></HeatingAndCoolingSystems></HVACSystem>'
+      xml = "<BuildingSync><HVACSystems><HVACSystem ID=\"HVAC-1\">#{body}</HVACSystem>#{sibling}</HVACSystems></BuildingSync>"
+      results = described_class.new.match(REXML::Document.new(xml).root.elements.to_a.first)
+      expect(unused.call(results).map(&:messages))
+        .to eq([['Not modeled: HP-1, CP-1, CN-TOWER are not referenced by any Delivery in HVAC-1 (referenced from HVAC-2; BOSS ' \
+                 'resolves IDs only inside one HVACSystem).']])
+    end
+
+    it 'lists the sources of an HVACSystem that has OtherHVACSystems but no Deliveries' do
+      body = "<HeatingAndCoolingSystems><HeatingSources><HeatingSource ID=\"HS-F\">#{gas_furnace}</HeatingSource></HeatingSources>" \
+             '</HeatingAndCoolingSystems><OtherHVACSystems><OtherHVACSystem ID="O-1"><OtherHVACType><MechanicalVentilation>' \
+             '<VentilationType>Dedicated outdoor air system</VentilationType></MechanicalVentilation></OtherHVACType>' \
+             '<Integration>Stand-alone</Integration></OtherHVACSystem></OtherHVACSystems>'
+      results = match_from(body, keep_unused: true)
+      expect(results.map { |r| [r.status, r.record_ids, r.messages] })
+        .to eq([[:missing_input, ['O-1'], ['Missing LinkedDeliveryIDs.']],
+                [:missing_input, ['HS-F'], ['Not modeled: HS-F is not referenced by any Delivery in HVAC-1.']]])
+      expect(results.last).to have_attributes(blocking: false, basis: :unused)
+    end
+
+    it 'gives no note when every record is referenced' do
+      expect(unused.call(match_from(system_xml.call(**ptac, plants: air_condenser), keep_unused: true))).to eq([])
     end
   end
 end

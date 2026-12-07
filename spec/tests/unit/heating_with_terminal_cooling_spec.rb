@@ -1056,7 +1056,9 @@ RSpec.describe 'Heating with terminal cooling: pairing cardinality' do
     ]
   }.each do |label, (sources, deliveries, configuration, ids, message)|
     it "blocks #{label}, which one measure call cannot keep apart" do
-      systems = facility(system('H-1', sources.call(self) + [ptac_source('CS-P')], deliveries.call(self), plant_xml: plants('HP-1', 'HP-2')))
+      # Only the boiler cases reference the plants; unreferenced plants would add an :unused note.
+      plant_xml = ids.include?('HP-1') ? plants('HP-1', 'HP-2') : ''
+      systems = facility(system('H-1', sources.call(self) + [ptac_source('CS-P')], deliveries.call(self), plant_xml:))
       results = match_systems(systems)
       expect(results.length).to eq 1
       result = results.first
@@ -1440,5 +1442,22 @@ RSpec.describe 'Heating with terminal cooling: pairing failure reasons' do
             'their sources in one HVACSystem.'
     expect(results.map { |r| [r.hvac_system_id, r.configuration, r.messages] })
       .to eq [['H-1', 'Baseboard / radiator', [baseboard_row, cross]], ['H-2', 'Cooling-only PTAC', [ptac_row, cross]]]
+  end
+
+  # The planner passes the HVACSystems it plans; a proposed system it leaves out must not be named.
+  it 'keeps the one-side hint when only one of the two HVACSystems is planned' do
+    systems = facility(system('H-1', [electric('HS-E')], [baseboard('D-B', 'HS-E')]),
+                       system('H-2', [ptac_source('CS-P')], [ptac('D-P', 'CS-P')]))
+    heating_hint = "#{pairing}: D-B is a heating-only electric baseboard delivery on Building B-1. #{heating_rule}, and H-1 has no " \
+                   'other usable cooling-only PTAC delivery on those premises.'
+    results = BOSS::HvacConfigurationMatcher.new.match(systems, system_ids: ['H-1'])
+    expect(results.find { |r| r.hvac_system_id == 'H-1' }.messages).to eq [baseboard_row, heating_hint]
+    expect(results.flat_map(&:messages).grep(/HVACSystem H-2/)).to eq []
+
+    excluded = BOSS::BaselineHvacPlanner.new.plan(systems, '90.1-2019', exclude_system_ids: ['H-2'])
+    expect(excluded.messages).to eq ["Baseboard / radiator (not_mappable): #{baseboard_row} #{heating_hint}"]
+    included = BOSS::BaselineHvacPlanner.new.plan(systems, '90.1-2019', include_system_ids: ['H-2'])
+    expect(included.messages.join).to include("#{pairing}: D-P is a cooling-only PTAC")
+    expect(included.messages.join).not_to include('H-1', 'D-B')
   end
 end

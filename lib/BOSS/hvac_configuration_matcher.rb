@@ -25,7 +25,10 @@ module BOSS
   # Every conditioning Delivery and every OtherHVACSystem is covered by exactly one Result, so no
   # constituent is dropped; a heating_with_terminal_cooling configuration covers its heating-only and
   # cooling-only PTAC deliveries. An economizer-only delivery folded into its central delivery
-  # yields its own note Result. Model zone resolution, call grouping, and quantity-vs-zone-count
+  # yields its own note Result. In an HVACSystem with Deliveries or OtherHVACSystems, the
+  # HeatingSource, CoolingSource and plant records that nothing references yield one :unused note
+  # Result (_unused_note).
+  # Model zone resolution, call grouping, and quantity-vs-zone-count
   # guards need the model crosswalk and are left to later steps; results carry the
   # LinkedPremises references and a group_key for that work.
   class HvacConfigurationMatcher
@@ -35,7 +38,24 @@ module BOSS
     #   :doc           - the mapping doc says the record does not block the conditioning match (rows 88-89)
     #   :policy        - BOSS accepts something the doc calls not mappable; needs allow_approximations
     #   :approximation - a match that builds a measure the doc calls a mapping gap; needs allow_approximations
-    BASES = [:doc, :policy, :approximation].freeze
+    #   :unused        - records in the file that nothing references, so the baseline does not use them;
+    #                    never blocks (fix plan D5: data present but unused never fails)
+    BASES = [:doc, :policy, :approximation, :unused].freeze
+
+    # The HVACSystem records a Delivery reaches through its source and plant references, by index kind.
+    SOURCE_AND_PLANT_PATHS = {
+      heating_source: 'HeatingAndCoolingSystems/HeatingSources/HeatingSource',
+      cooling_source: 'HeatingAndCoolingSystems/CoolingSources/CoolingSource',
+      heating_plant: 'Plants/HeatingPlants/HeatingPlant',
+      cooling_plant: 'Plants/CoolingPlants/CoolingPlant',
+      condenser_plant: 'Plants/CondenserPlants/CondenserPlant'
+    }.freeze
+
+    # A HeatingSource or CoolingSource whose type is only NoHeating or NoCooling records no equipment.
+    def self.placeholder_source?(record)
+      markers = (Context.nodes(record, 'HeatingSourceType') + Context.nodes(record, 'CoolingSourceType')).flat_map { |t| t.elements.to_a.map(&:name) }
+      !markers.empty? && (markers - ['NoHeating', 'NoCooling']).empty?
+    end
 
     # measure_arguments holds topology-measure arguments derived from the data (beyond operation,
     # zones, and template), e.g. { 'supplemental_heating_fuel' => 'NaturalGas' }.
@@ -753,12 +773,15 @@ module BOSS
     # @param hvac_systems [REXML::Element] an HVACSystems element (or any parent of HVACSystem elements)
     # @param building [PremisesScope::ModeledBuilding, REXML::Element, nil] the building BOSS models, for
     #   premises scope; defaults to the first Facility / Site / Building of hvac_systems' document; nil means none
+    # @param system_ids [Array<String, nil>, nil] the HVACSystem IDs the caller plans; only their deliveries
+    #   take part in cross-HVACSystem pairing hints (_cross_system_hints). nil means every HVACSystem.
+    #   Every HVACSystem still gets its Results.
     # @return [Array<Result>]
-    def match(hvac_systems, building: PremisesScope.modeled_building(hvac_systems))
+    def match(hvac_systems, building: PremisesScope.modeled_building(hvac_systems), system_ids: nil)
       @building = PremisesScope::ModeledBuilding.coerce(building)
       unpaired = []
       results = Context.nodes(hvac_systems, 'HVACSystem').flat_map { |sys| _select_system(sys, unpaired) }
-      _cross_system_hints(unpaired)
+      _cross_system_hints(system_ids.nil? ? unpaired : unpaired.select { |u| system_ids.include?(u[:sys_id]) })
       results
     end
 
@@ -774,6 +797,25 @@ module BOSS
 
       if deliveries.empty? && others.empty?
         principal = Context.texts(sys, 'PrimaryHVACSystemType') + Context.texts(sys, 'PrincipalHVACSystemType')
+        # Sources and plants are detailed records too, so their IDs, not the HVACSystem's, are the
+        # record IDs; the planner reads [sys_id] as family-level data (BaselineHvacPlanner#family_level?).
+        # NoHeating and NoCooling placeholders record no equipment, so they leave the system family-level.
+        detailed = SOURCE_AND_PLANT_PATHS.values.flat_map { |path| Context.nodes(sys, path) }.reject { |el| self.class.placeholder_source?(el) }
+        unless detailed.empty?
+          ids = detailed.filter_map { |el| el.attributes['ID'] }
+          listed = [ids.join(', '), ("family-level: #{principal.join(', ')}" unless principal.empty?)].compact.reject(&:empty?)
+          referrers = _referrers(sys, ids)
+          advice = if referrers.empty?
+                     'add one that references them to select a topology.'
+                   else
+                     "they are referenced from #{referrers.join(', ')}, but BOSS resolves IDs only inside one HVACSystem, " \
+                       'so put them in the HVACSystem that uses them.'
+                   end
+          return [_result(:missing_input, sys_id, ids, [], nil,
+                          ["HVACSystem has HeatingSource, CoolingSource or plant records#{" (#{listed.join('; ')})" unless listed.empty?} " \
+                           "but no Delivery or OtherHVACSystem records in this HVACSystem; #{advice}"])]
+        end
+
         message = if principal.empty?
                     'HVACSystem has no Delivery or OtherHVACSystem records.'
                   else
@@ -832,8 +874,47 @@ module BOSS
       loop_ptacs = pairs.select(&:air_loop).each_with_object({}) do |pair, by_id|
         (pair.group_key.drop(1) - pair.air_loop[:delivery_ids]).each { |id| by_id[id] = pair.air_loop[:delivery_ids] }
       end
-      pairs + results + fold_notes + others.map { |other| _select_other(sys, other, index, ventilation_links, folded, loop_ptacs) }
+      pairs + results + fold_notes + others.map { |other| _select_other(sys, other, index, ventilation_links, folded, loop_ptacs) } +
+        [_unused_note(sys, deliveries, others, index)].compact
     end
+
+    # The HeatingSource, CoolingSource and plant records that no Delivery reaches, directly or through
+    # a source, plant, reheat plant or condenser reference, and that no OtherHVACSystem references:
+    # one non-blocking :unused note listing them, or nil. _select_system reports an HVACSystem with
+    # neither Deliveries nor OtherHVACSystems itself. A source that is only NoHeating or NoCooling
+    # records no equipment, so it is not listed.
+    def _unused_note(sys, deliveries, others, index)
+      records = SOURCE_AND_PLANT_PATHS.keys.flat_map { |kind| index[kind].to_a }.to_h
+      refs = ->(el) { REXML::XPath.match(el, './/@IDref').map(&:value) }
+      reached = (deliveries + others).flat_map(&refs).uniq & records.keys
+      frontier = reached
+      until frontier.empty?
+        frontier = (frontier.flat_map { |id| refs.call(records[id]) }.uniq & records.keys) - reached
+        reached += frontier
+      end
+      unused = (records.keys - reached).reject { |id| self.class.placeholder_source?(records[id]) }
+      return nil if unused.empty?
+
+      sys_id = sys.attributes['ID']
+      verb = unused.length == 1 ? 'is' : 'are'
+      referrers = _referrers(sys, unused)
+      elsewhere = referrers.empty? ? '' : " (referenced from #{referrers.join(', ')}; BOSS resolves IDs only inside one HVACSystem)"
+      _result(:missing_input, sys_id, unused, [], nil,
+              ["Not modeled: #{unused.join(', ')} #{verb} not referenced by any Delivery in #{sys_id || 'the HVACSystem'}#{elsewhere}."],
+              configuration: UNUSED_CONFIGURATION, blocking: false, basis: :unused)
+    end
+
+    # The other HVACSystems (sys's siblings) whose records reference any of ids. IDs resolve only
+    # inside one HVACSystem, so such a reference is a broken link there and leaves the records unused here.
+    def _referrers(sys, ids)
+      return [] if ids.empty? || sys.parent.nil?
+
+      Context.nodes(sys.parent, 'HVACSystem').reject { |other| other.equal?(sys) }
+             .select { |other| REXML::XPath.match(other, './/@IDref').any? { |ref| ids.include?(ref.value) } }
+             .map { |other| other.attributes['ID'] || 'an HVACSystem without an ID' }
+    end
+
+    UNUSED_CONFIGURATION = 'Unreferenced records'
 
     # The mapping doc rejects extra delivery mechanisms (line 95); reading an economizer-only
     # delivery as its central delivery's controls is BOSS policy, so it blocks without approximations.
@@ -1559,15 +1640,8 @@ module BOSS
     end
 
     def _index(sys)
-      kinds = {
-        delivery: 'HeatingAndCoolingSystems/Deliveries/Delivery',
-        heating_source: 'HeatingAndCoolingSystems/HeatingSources/HeatingSource',
-        cooling_source: 'HeatingAndCoolingSystems/CoolingSources/CoolingSource',
-        heating_plant: 'Plants/HeatingPlants/HeatingPlant',
-        cooling_plant: 'Plants/CoolingPlants/CoolingPlant',
-        condenser_plant: 'Plants/CondenserPlants/CondenserPlant',
-        other: 'OtherHVACSystems/OtherHVACSystem'
-      }
+      kinds = { delivery: 'HeatingAndCoolingSystems/Deliveries/Delivery', **SOURCE_AND_PLANT_PATHS,
+                other: 'OtherHVACSystems/OtherHVACSystem' }
       seen = Hash.new(0)
       index = kinds.transform_values do |path|
         Context.nodes(sys, path).each_with_object({}) do |el, by_id|
@@ -1708,6 +1782,9 @@ module BOSS
       end
 
       ventilation_type = ventilation_types.first
+      if RECOVERY_TYPES.include?(ventilation_type) || VENTILATION_MEASURES.key?(ventilation_type)
+        premises = _ventilation_premises(other, sys, index, linked_ids, folded)
+      end
       # Order matters: recovery and exhaust-only come before the integrated check, so an integrated
       # HRV/ERV keeps its own rules (ComStock recovery or a blocking result) and is never reduced to
       # an integrated-outdoor-air note that drops the heat recovery.
@@ -1892,10 +1969,24 @@ module BOSS
     end
 
     # LinkedPremises references as [{ type: 'ThermalZone', id: 'ThermalZone-1' }, ...]. A record
-    # without its own links inherits the parent HVACSystem's links.
+    # without its own links inherits the parent HVACSystem's links (ventilation and recovery records:
+    # _ventilation_premises).
     def _premises(record, sys)
       own = _linked_premises(record)
       own.empty? ? _linked_premises(sys) : own
+    end
+
+    # A DOAS, ventilation-only or recovery record serves what its linked deliveries serve: its own
+    # LinkedPremises; else, when LinkedDeliveryIDs resolve, the union of those deliveries' premises
+    # (each delivery's own, else the HVACSystem's, as _premises reads them); else the HVACSystem's.
+    # Links name a folded economizer-only delivery's host, as _select_recovery reads them.
+    def _ventilation_premises(other, sys, index, linked_ids, folded)
+      own = _linked_premises(other)
+      return own unless own.empty?
+
+      deliveries = linked_ids.map { |id| folded.fetch(id, id) }.uniq.filter_map { |id| index[:delivery][id] }
+      served = deliveries.flat_map { |delivery| _premises(delivery, sys) }.uniq
+      served.empty? ? _linked_premises(sys) : served
     end
 
     # PremisesScope.key against the building this match call models.

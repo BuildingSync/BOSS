@@ -667,6 +667,23 @@ RSpec.describe BOSS::Boss do
       expect(index_of(lines, 'populating measure apply_')).to be_nil
       expect(lines.grep(/\AW |BOSS\.Boss:/)).to be_empty
     end
+
+    it 'logs the fallback reasons at WARN when HVACSystems hold sources and plants but no deliveries' do
+      stub_measure_dirs(local: [LOCAL_MEASURES_DIR], external: [external_measure_dir], discovered: [gem_measure_dir])
+      lines = logged_lines(build_reader('Golden Test File.xml'))
+
+      planning = index_of(lines, ' planning baseline HVAC ')
+      planned = index_of(lines, ' planned: create_typical HVAC (fallback). ')
+      block = lines[planning..planned]
+      expect(block).to include(
+        "I |\t|\t- HeatingSource-1820d23d-b8d4-44de-b600-320973cf3fc2, HeatingPlant1 (UnsharedHeating): no configuration (missing_input)",
+        "W |\t  UnsharedHeating (missing_input): HVACSystem has HeatingSource, CoolingSource or plant records " \
+        '(HeatingSource-1820d23d-b8d4-44de-b600-320973cf3fc2, HeatingPlant1) but no Delivery or OtherHVACSystem records in this ' \
+        'HVACSystem; add one that references them to select a topology.'
+      )
+      expect(block.grep(/\AW /).length).to eq(2)
+      expect(block.grep(/\AI \|\t  \S.*\(missing_input\)/)).to be_empty
+    end
   end
 
   describe '.write_baseline_osw measure_paths ordering' do

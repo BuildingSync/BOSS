@@ -58,7 +58,11 @@ module BOSS
     # restaurant types are excluded from ComStock recovery altogether (matcher).
     KITCHEN_DINING_BUILDING_TYPES = ['PrimarySchool', 'SecondarySchool', 'Hospital', 'LargeHotel', 'SuperMarket'].freeze
 
-    WARN_BASES = [:policy, :approximation].freeze
+    WARN_BASES = [:policy, :approximation, :unused].freeze
+    # Records that make a file detailed rather than family-level (detailed_records?).
+    DETAILED_RECORD_PATHS = (['HeatingAndCoolingSystems/Deliveries/Delivery', 'OtherHVACSystems/OtherHVACSystem'] +
+                             HvacConfigurationMatcher::SOURCE_AND_PLANT_PATHS.values).map { |path| "HVACSystem/#{path}" }.freeze
+    private_constant :DETAILED_RECORD_PATHS
 
     # The group stage's output. grouped is the non-recovery matches before merging; conditioning and
     # ventilation are merged configurations; recovery is the recovery matches and recovery_scope their merge.
@@ -115,7 +119,8 @@ module BOSS
       # Each stage returns its result, or ends the plan with fall_back! (thrown to this catch).
       plan = catch(:fallback) do
         check_inputs(hvac_systems, standards_template)
-        results = exclude_proposed(match(hvac_systems, building), hvac_systems, include_system_ids, exclude_system_ids)
+        results = exclude_proposed(match(hvac_systems, building, include_system_ids, exclude_system_ids),
+                                   hvac_systems, include_system_ids, exclude_system_ids)
         notes = collect_notes(results)
         matches = check_matches(results, notes)
         groups = group(matches, hvac_systems.document, building)
@@ -173,22 +178,37 @@ module BOSS
                  level: detailed_records?(hvac_systems) ? :warn : :info)
     end
 
-    # Stage: step 1, one Result per Delivery and per OtherHVACSystem.
-    def match(hvac_systems, building) = @matcher.match(hvac_systems, building:)
+    # Stage: step 1, one Result per Delivery and per OtherHVACSystem, a system-level Result for an
+    # HVACSystem without them, and note Results (economizer folds, unreferenced sources and plants).
+    # Cross-HVACSystem pairing hints name only the HVACSystems exclude_proposed keeps (nil when it
+    # keeps every one).
+    def match(hvac_systems, building, include_system_ids, exclude_system_ids)
+      system_ids = if !include_system_ids.nil? || !exclude_system_ids.empty?
+                     HvacConfigurationMatcher::Context.nodes(hvac_systems, 'HVACSystem').map { |sys| sys.attributes['ID'] }
+                                                      .select { |id| planned?(id, include_system_ids, exclude_system_ids) }
+                   end
+      @matcher.match(hvac_systems, building:, system_ids:)
+    end
 
     # Stage: leave out the results of proposed systems (exclude_system_ids) and, when
     # include_system_ids is given, of every HVACSystem not in it.
     def exclude_proposed(results, hvac_systems, include_system_ids, exclude_system_ids)
       log_stage('excluding proposed systems')
-      kept = results.select do |result|
-        (include_system_ids.nil? || include_system_ids.include?(result.hvac_system_id)) &&
-          !exclude_system_ids.include?(result.hvac_system_id)
-      end
+      kept = results.select { |result| planned?(result.hvac_system_id, include_system_ids, exclude_system_ids) }
       excluded = results.map(&:hvac_system_id).uniq - kept.map(&:hvac_system_id)
       log_detail('none') if excluded.empty?
-      excluded.each { |id| log_detail("excluded #{id} (#{exclusion_reasons(id, hvac_systems, include_system_ids, exclude_system_ids)})") }
-      fall_back!(['No HVACSystem records.'], level: :info) if kept.empty?
+      reasons = excluded.map do |id|
+        "#{id || 'an HVACSystem without an ID'} (#{exclusion_reasons(id, hvac_systems, include_system_ids, exclude_system_ids)})"
+      end
+      reasons.each { |reason| log_detail("excluded #{reason}") }
+      if kept.empty?
+        fall_back!([excluded.empty? ? 'No HVACSystem records.' : "No HVACSystem left to plan: #{reasons.join(', ')}."], level: :info)
+      end
       kept
+    end
+
+    def planned?(id, include_system_ids, exclude_system_ids)
+      (include_system_ids.nil? || include_system_ids.include?(id)) && !exclude_system_ids.include?(id)
     end
 
     # Why exclude_proposed left an HVACSystem out: each measure element that names it as proposed
@@ -302,22 +322,26 @@ module BOSS
     # Ends #plan with a fallback Plan, logging each reason as a detail line of the current stage.
     # level: the fix plan's suggested rule (D4 logging, open question "level"): :info when no HVACSystem
     # is left to plan (none in the file, or all are proposed) or the file has only family-level data
-    # (no Delivery or OtherHVACSystem records); :warn otherwise, since that is when detailed records
-    # exist but fail a check and someone expected detailed HVAC.
+    # (no Delivery, OtherHVACSystem, HeatingSource, CoolingSource or plant records, apart from
+    # NoHeating and NoCooling placeholder sources); :warn otherwise, since that is when detailed
+    # records exist but fail a check and someone expected detailed HVAC.
     def fall_back!(messages, notes = [], level: :warn)
       messages.each { |message| log_detail(message, level) }
       throw :fallback, fallback(messages, notes)
     end
 
-    # A system-level missing_input: the HVACSystem has no Delivery or OtherHVACSystem records, so the
-    # file carries at most family-level data for it (HvacConfigurationMatcher#_select_system).
+    # A system-level missing_input whose only record is the HVACSystem: it has no Delivery,
+    # OtherHVACSystem, HeatingSource, CoolingSource or plant records (placeholder sources aside), so
+    # the file carries at most family-level data for it. With sources or plants, the matcher's result
+    # names them as its records instead (HvacConfigurationMatcher#_select_system), so it is not
+    # family-level.
     def family_level?(result)
       result.status == :missing_input && result.record_ids == [result.hvac_system_id]
     end
 
     def detailed_records?(hvac_systems)
-      ['HVACSystem/HeatingAndCoolingSystems/Deliveries/Delivery', 'HVACSystem/OtherHVACSystems/OtherHVACSystem'].any? do |path|
-        !HvacConfigurationMatcher::Context.nodes(hvac_systems, path).empty?
+      DETAILED_RECORD_PATHS.any? do |path|
+        HvacConfigurationMatcher::Context.nodes(hvac_systems, path).any? { |el| !HvacConfigurationMatcher.placeholder_source?(el) }
       end
     end
 
