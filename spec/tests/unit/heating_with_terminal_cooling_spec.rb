@@ -124,7 +124,7 @@ module TerminalCoolingFixture
   end
 end
 
-RSpec.describe 'Central furnace with cooling-only PTAC' do
+RSpec.describe 'Heating with terminal cooling' do
   include TerminalCoolingFixture
 
   files_dir = File.expand_path('../../files/v2.7.0', __dir__)
@@ -384,7 +384,7 @@ RSpec.describe 'Central furnace with cooling-only PTAC' do
       end
     end
 
-    it 'raises in strict mode for the original XML' do
+    it 'raises with require_l200 for the original XML' do
       Dir.mktmpdir do |dir|
         expect { BOSS::Boss.write_baseline_osw(original_path, dir, nil, ASHRAE90_1, require_l200: true) }
           .to raise_error(RuntimeError, /L200 HVAC topology required/)

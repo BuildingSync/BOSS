@@ -3,6 +3,8 @@
 # Generates L200 baseline HVAC examples that BaselineHvacPlanner resolves to a topology plan
 # (no fallback). Each example is example-smalloffice-level2-built-2012.xml with its HVACSystem
 # replaced by one supported configuration; the HVACSystem keeps the original LinkedPremises.
+# Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml (central furnace + cooling-only PTAC)
+# is hand-written, not generated.
 #
 #   ruby spec/files/v2.7.0/l200_hvac/generate.rb
 
@@ -41,6 +43,8 @@ CHILLED_WATER = '<CoolingSourceType><CoolingPlantID IDref="CoolingPlant-1"/></Co
                 '<CoolingMedium>Chilled water</CoolingMedium><Quantity>1</Quantity>'
 NO_HEATING = '<HeatingSourceType><NoHeating/></HeatingSourceType>'
 NO_COOLING = '<CoolingSourceType><NoCooling/></CoolingSourceType>'
+ZONE_EQUIPMENT = '<ZoneEquipment/>'
+BASEBOARD = '<ZoneEquipment><Convection><ConvectionType>Perimeter baseboard</ConvectionType></Convection></ZoneEquipment>'
 SINGLE_ZONE_CAV = central_air('CAV terminal box no reheat', 'None')
 VAV_HW = central_air('VAV terminal box not fan powered with reheat', 'Heating plant', '<ReheatPlantID IDref="HeatingPlant-1"/>')
 
@@ -53,7 +57,10 @@ TOWER = '<CondenserPlant ID="CondenserPlant-Tower"><WaterCooled>' \
         '<WaterCooledCondenserType>Cooling tower</WaterCooledCondenserType></WaterCooled></CondenserPlant>'
 AIR_CONDENSER = '<CondenserPlant ID="CondenserPlant-Air"><AirCooled/></CondenserPlant>'
 
-# Conditioning configurations, one per DELIVERY_RULES :match row (heat pump backup fuel both ways).
+# Conditioning configurations, one per DELIVERY_RULES :match row (heat pump backup fuel both ways)
+# plus the baseboard heating_with_terminal_cooling pairs. :pair is the DeliveryType of a
+# cooling-only delivery: :delivery then heats only (its CoolingSource is NoCooling), and the :pair
+# delivery cools only (its HeatingSource is NoHeating), in the explicit form of mapping doc line 38.
 CONDITIONING = {
   'ptac' => { delivery: '<ZoneEquipment/>', heating: ELECTRIC_RESISTANCE,
               cooling: dx('Packaged terminal air conditioner (PTAC)') },
@@ -74,10 +81,17 @@ CONDITIONING = {
                             plants: BOILER + CHILLER, condensers: TOWER },
   'vrf' => { delivery: fan_coil('VRF terminal units'), heating: heat_pump(nil, nil),
              cooling: dx('Variable refrigerant flow', condenser: 'CondenserPlant-Air', quantity: true),
-             condensers: AIR_CONDENSER }
+             condensers: AIR_CONDENSER },
+  'ptac_hot_water_coil' => { delivery: ZONE_EQUIPMENT, heating: HOT_WATER, cooling: dx('Packaged terminal air conditioner (PTAC)'),
+                             plants: BOILER },
+  'electric_baseboard_ptac' => { delivery: BASEBOARD, heating: ELECTRIC_RESISTANCE, pair: ZONE_EQUIPMENT,
+                                 cooling: dx('Packaged terminal air conditioner (PTAC)') },
+  'hot_water_baseboard_ptac' => { delivery: BASEBOARD, heating: HOT_WATER, pair: ZONE_EQUIPMENT,
+                                  cooling: dx('Packaged terminal air conditioner (PTAC)'), plants: BOILER }
 }.freeze
 
-# example name => [conditioning, VentilationType or nil]. Ventilation pairs only with zone equipment.
+# example name => [conditioning, VentilationType or nil]. The planner adds ventilation only to
+# configurations that build no air loop (Result#air_loop nil), so not to rooftop, furnace or VAV ones.
 EXAMPLES = CONDITIONING.keys.to_h { |name| [name, [name, nil]] }.merge(
   'ptac_ventilation_only' => ['ptac', 'Supply only'],
   'pthp_doas' => ['pthp', 'Dedicated outdoor air system'],
@@ -85,17 +99,27 @@ EXAMPLES = CONDITIONING.keys.to_h { |name| [name, [name, nil]] }.merge(
   'vrf_doas' => ['vrf', 'Dedicated outdoor air system']
 ).freeze
 
+def delivery_xml(id, type, heating, cooling)
+  "<Delivery ID=\"#{id}\"><DeliveryType>#{type}</DeliveryType>" \
+    "<HeatingSourceID IDref=\"#{heating}\"/><CoolingSourceID IDref=\"#{cooling}\"/></Delivery>"
+end
+
 def hvac_system(spec, ventilation, premises)
   heating = "<HeatingSource ID=\"HeatingSource-1\">#{spec[:heating]}</HeatingSource>"
   cooling = "<CoolingSource ID=\"CoolingSource-1\">#{spec[:cooling]}</CoolingSource>"
-  delivery = "<Delivery ID=\"Delivery-1\"><DeliveryType>#{spec[:delivery]}</DeliveryType>" \
-             '<HeatingSourceID IDref="HeatingSource-1"/><CoolingSourceID IDref="CoolingSource-1"/></Delivery>'
+  if spec[:pair]
+    heating += "<HeatingSource ID=\"HeatingSource-None\">#{NO_HEATING}</HeatingSource>"
+    cooling += "<CoolingSource ID=\"CoolingSource-None\">#{NO_COOLING}</CoolingSource>"
+    delivery = delivery_xml('Delivery-1', spec[:delivery], 'HeatingSource-1', 'CoolingSource-None') +
+               delivery_xml('Delivery-2', spec[:pair], 'HeatingSource-None', 'CoolingSource-1')
+  else
+    delivery = delivery_xml('Delivery-1', spec[:delivery], 'HeatingSource-1', 'CoolingSource-1')
+  end
   others = ''
   if ventilation
     heating += "<HeatingSource ID=\"HeatingSource-V\">#{NO_HEATING}</HeatingSource>"
     cooling += "<CoolingSource ID=\"CoolingSource-V\">#{NO_COOLING}</CoolingSource>"
-    delivery += "<Delivery ID=\"Delivery-V\"><DeliveryType>#{SINGLE_ZONE_CAV}</DeliveryType>" \
-                '<HeatingSourceID IDref="HeatingSource-V"/><CoolingSourceID IDref="CoolingSource-V"/></Delivery>'
+    delivery += delivery_xml('Delivery-V', SINGLE_ZONE_CAV, 'HeatingSource-V', 'CoolingSource-V')
     others = '<OtherHVACSystems><OtherHVACSystem ID="OtherHVACSystem-1"><OtherHVACType><MechanicalVentilation>' \
              "<VentilationType>#{ventilation}</VentilationType></MechanicalVentilation></OtherHVACType>" \
              '<Integration>Stand-alone</Integration>' \
