@@ -756,6 +756,10 @@ RSpec.describe BOSS::HvacTopologySelector do
         .to raise_error(ArgumentError, /needs a layout/)
       expect { build.call(:match, measure: 'hvac_ptac', air_loop: { layout: :shared, delivery_ids: [] }) }
         .to raise_error(ArgumentError, /needs a layout/)
+      expect { build.call(:match, measure: 'hvac_ptac', air_loop: { layout: :shared, delivery_ids: 'D-1' }) }
+        .to raise_error(ArgumentError, /needs a layout/)
+      expect { build.call(:match, measure: 'hvac_ptac', air_loop: [:shared, ['D-1']]) }
+        .to raise_error(ArgumentError, /needs a layout/)
     end
 
     # Recovery hosts and the kitchen/dining sentence read these roles; mapping-gap rows stay unset

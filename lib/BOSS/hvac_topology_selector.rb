@@ -1246,7 +1246,7 @@ module BOSS
       generated = case variant
                   when 'central_gas_furnace'
                     'one constant-volume gas furnace air loop serving every zone in scope and supplying their outdoor air, ' \
-                      "and one cooling-only PTAC per zone that does not ventilate#{TERMINAL_COOLING_ZONE_SCOPE}"
+                      "and one cooling-only PTAC without outdoor air per zone in scope#{TERMINAL_COOLING_ZONE_SCOPE}"
                   else
                     baseboard = variant == 'hot_water_baseboard' ? 'hot-water' : 'electric'
                     plant = variant == 'hot_water_baseboard' ? ", the baseboards on a new #{boiler_fuel} boiler loop" : ''
@@ -1907,7 +1907,10 @@ module BOSS
 
       unless air_loop.nil?
         raise ArgumentError, 'Only a match can carry an air loop' if status != :match
-        unless AIR_LOOP_LAYOUTS.include?(air_loop[:layout]) && !Array(air_loop[:delivery_ids]).empty?
+
+        ids = air_loop.is_a?(Hash) ? air_loop[:delivery_ids] : nil
+        unless air_loop.is_a?(Hash) && AIR_LOOP_LAYOUTS.include?(air_loop[:layout]) &&
+               ids.is_a?(Array) && !ids.empty? && ids.all?(String)
           raise ArgumentError, "An air loop needs a layout (#{AIR_LOOP_LAYOUTS.join(', ')}) and delivery_ids"
         end
       end

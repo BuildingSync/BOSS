@@ -24,8 +24,8 @@ module TerminalCoolingFixture
   # The fixture pair's match text. Its furnace HeatingSource is guarded to Quantity 1, so only the
   # PTAC CoolingSource's recorded Quantity 4 is reported.
   FURNACE_PAIR_TEXT = 'Generated: one constant-volume gas furnace air loop serving every zone in scope and supplying their ' \
-                      'outdoor air, and one cooling-only PTAC per zone that does not ventilate, including any zone without a ' \
-                      'thermostat. Not transferred: CoolingSource-44989500 Quantity 4.'
+                      'outdoor air, and one cooling-only PTAC without outdoor air per zone in scope, including any zone ' \
+                      'without a thermostat. Not transferred: CoolingSource-44989500 Quantity 4.'
 
   # Builds the absent-reference form #37 paired from the fixture's explicit form: drops the heating
   # delivery's CoolingSourceID (heating:) and/or the PTAC delivery's HeatingSourceID (cooling:), and
@@ -984,8 +984,8 @@ RSpec.describe 'Heating with terminal cooling: pairing cardinality' do
     expect([pair.status, pair.configuration, pair.air_loop]).to eq [:match, 'Central furnace with cooling-only PTAC',
                                                                     { layout: :shared, delivery_ids: ['D-F1', 'D-F2'] }]
     expect(pair.messages).to eq ['Generated: one constant-volume gas furnace air loop serving every zone in scope and supplying their ' \
-                                 'outdoor air, and one cooling-only PTAC per zone that does not ventilate, including any zone without ' \
-                                 'a thermostat.',
+                                 'outdoor air, and one cooling-only PTAC without outdoor air per zone in scope, including any ' \
+                                 'zone without a thermostat.',
                                  'Heating deliveries D-F1, D-F2 and PTAC deliveries D-P serve the same premises together, so they are ' \
                                  'one configuration.']
     expect(recovery).to have_attributes(status: :match, measure: 'upgrade_hvac_exhaust_air_energy_or_heat_recovery')
