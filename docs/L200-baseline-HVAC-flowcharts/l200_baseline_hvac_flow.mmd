@@ -7,7 +7,7 @@ flowchart TD
   TPL -- no --> FB
   TPL -- yes --> SYS
 
-  subgraph SELECTOR["HvacTopologySelector.select: one status per Delivery and per OtherHVACSystem"]
+  subgraph MATCHER["HvacConfigurationMatcher.match: one status per Delivery and per OtherHVACSystem"]
     SYS{"HVACSystem has Delivery or<br/>OtherHVACSystem records?"}
     SYS -- "no (only Principal/PrimaryHVACSystemType)" --> MISS["status: missing_input"]
     SYS -- yes --> DUP{"IDs unique?"}
@@ -81,7 +81,7 @@ flowchart TD
   PLAN -- "no (blocking result)" --> FB
   ANYR -- yes --> FB
 
-  subgraph BINDER["HvacTargetBinder.bind (conditioning: given operation; ventilation: always create)"]
+  subgraph STEP_BUILDER["HvacStepBuilder.build (conditioning: given operation; ventilation: always create)"]
     ANYR -- "no reasons" --> CO{"operation create, or measure<br/>not in CREATE_ONLY_MEASURES?"}
     CO -- yes --> WB{"Premises all Building / Site / Facility?<br/>(generated geometry has no BuildingSync zone IDs)<br/>(the planner has already checked they are the modeled building)"}
     WB -- yes ---> STEP["apply_hvac_topology_to_zone_scope step:<br/>topology_measure, operation create/replace,<br/>zone_scope = all_model_zones, standards_template,<br/>topology_arguments_json (only if measure arguments)"]

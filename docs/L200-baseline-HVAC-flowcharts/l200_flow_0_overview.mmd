@@ -1,8 +1,8 @@
 flowchart LR
   A(["Boss.write_baseline_osw<br/><b>start the baseline OSW build</b>"]) --> B["1. Reader<br/>get_hvac_systems_xml<br/><b>read HVACSystems from BuildingSync</b>"]
-  B --> C["2. HvacTopologySelector<br/>one status per Delivery / OtherHVACSystem<br/><b>classify each HVAC record; match it to a measure</b>"]
+  B --> C["2. HvacConfigurationMatcher<br/>one status per Delivery / OtherHVACSystem<br/><b>classify each HVAC record; match it to a measure</b>"]
   C --> D["3. BaselineHvacPlanner<br/>skip proposed systems; no blocking result (notes allowed);<br/>one conditioning + optional ventilation;<br/>recovery on an air loop<br/><b>decide L200 topology or L100 fallback</b>"]
-  D -- topology --> E["4. HvacTargetBinder<br/>whole-building premises → all model zones<br/><b>apply each measure to all model zones</b>"]
+  D -- topology --> E["4. HvacStepBuilder<br/>whole-building premises → all model zones<br/><b>apply each measure to all model zones</b>"]
   E --> F["5a. L200 OSW: add_hvac = false<br/>+ conditioning, ventilation, sizing steps<br/>→ recovery steps (if audited recovery)<br/><b>build the audited HVAC system</b>"]
   D -- "fallback, require_l200" --> X(["raise: L200 HVAC topology required<br/>but the baseline would fall back<br/><b>stop; nothing written</b>"])
   D -- "fallback to L100" --> G["5b. L100 OSW (generic HVAC workflow):<br/>add_hvac = true<br/>+ one warning per reason<br/><b>fall back to L100 generic HVAC, log why</b>"]

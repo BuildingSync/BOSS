@@ -7,12 +7,12 @@
 # *******************************************************************************
 
 require 'rexml/document'
-require 'BOSS/hvac_topology_selector'
+require 'BOSS/hvac_configuration_matcher'
 require 'BOSS/baseline_hvac_planner'
 
 # spec/files/v2.7.0/l200_hvac: the l200_*.xml files come from generate.rb; the NYC file is hand-written.
 RSpec.describe 'L200 HVAC fixtures' do
-  selector = BOSS::HvacTopologySelector
+  matcher = BOSS::HvacConfigurationMatcher
   dir = File.expand_path('../../files/v2.7.0/l200_hvac', __dir__)
   generated = Dir.glob(File.join(dir, 'l200_*.xml')).sort
   all = Dir.glob(File.join(dir, '*.xml')).sort
@@ -23,7 +23,7 @@ RSpec.describe 'L200 HVAC fixtures' do
   end
   # file name => the :match results, read once per mode
   matches = Hash.new do |memo, (path, allow)|
-    memo[[path, allow]] = selector.new(allow_approximations: allow).select(hvac_systems.call(path)).select { |r| r.status == :match }
+    memo[[path, allow]] = matcher.new(allow_approximations: allow).match(hvac_systems.call(path)).select { |r| r.status == :match }
   end
   # The fixtures with a plain match (no :policy or :approximation basis) for the configuration, in both modes.
   covering = lambda do |paths, configuration, &extra|
@@ -38,17 +38,17 @@ RSpec.describe 'L200 HVAC fixtures' do
     expect(generated.length).to be >= 17
   end
 
-  selector::DELIVERY_RULES.select { |rule| rule[:status] == :match }.each do |rule|
+  matcher::DELIVERY_RULES.select { |rule| rule[:status] == :match }.each do |rule|
     it "has a generated fixture that selects the '#{rule[:configuration]}' row" do
       found = covering.call(generated, rule[:configuration]) { |r| r.measure == rule[:measure] }
       expect(found).not_to be_empty, "no l200_*.xml from generate.rb matches '#{rule[:configuration]}' in both modes"
     end
   end
 
-  selector::TERMINAL_COOLING_CONFIGURATIONS.each do |variant, configuration|
+  matcher::TERMINAL_COOLING_CONFIGURATIONS.each do |variant, configuration|
     it "has a fixture that pairs the '#{variant}' heating_with_terminal_cooling variant" do
       found = covering.call(all, configuration) do |r|
-        r.measure == selector::TERMINAL_COOLING_MEASURE && r.measure_arguments['heating_source'] == variant
+        r.measure == matcher::TERMINAL_COOLING_MEASURE && r.measure_arguments['heating_source'] == variant
       end
       expect(found).not_to be_empty, "no l200_hvac fixture pairs '#{variant}' in both modes"
     end
@@ -61,9 +61,9 @@ RSpec.describe 'L200 HVAC fixtures' do
                                             { 'heating_source' => 'hot_water_baseboard', 'boiler_fuel' => 'NaturalGas' }]
   }.each do |name, (deliveries, arguments)|
     it "selects one heating_with_terminal_cooling match for #{name}, covering #{deliveries.join(' and ')}" do
-      results = selector.new.select(hvac_systems.call(File.join(dir, name)))
+      results = matcher.new.match(hvac_systems.call(File.join(dir, name)))
       expect(results.length).to eq(1)
-      expect(results.first).to have_attributes(status: :match, measure: selector::TERMINAL_COOLING_MEASURE,
+      expect(results.first).to have_attributes(status: :match, measure: matcher::TERMINAL_COOLING_MEASURE,
                                                measure_arguments: arguments, blocking: nil, basis: nil, air_loop: nil)
       expect(results.first.record_ids.first(deliveries.length)).to eq(deliveries)
     end

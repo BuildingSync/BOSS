@@ -7,18 +7,18 @@
 # *******************************************************************************
 
 require 'json'
-require 'BOSS/hvac_topology_selector'
+require 'BOSS/hvac_configuration_matcher'
 
 module BOSS
-  # Binds a matched HvacTopologySelector result to model zones.
+  # Builds the OSW step for a matched HvacConfigurationMatcher result, binding its premises to model zones.
   #
   # BOSS baseline geometry is generated (create_bar_from_building_type_ratios), so model zones
   # have no BuildingSync IDs. Whole-building premises resolve to every model zone at run time
   # through buildingsync-measures-gem apply_hvac_topology_to_zone_scope. Other premises bind only
   # when the caller passes the exact model zone names; otherwise they return :missing_input.
   # The planner has already checked that whole-building premises are the modeled building
-  # (PremisesScope.identity_problems); bind checks their type only.
-  class HvacTargetBinder
+  # (PremisesScope.identity_problems); build checks their type only.
+  class HvacStepBuilder
     BINDING_MEASURE = 'apply_hvac_topology_to_zone_scope'
     WHOLE_BUILDING_PREMISES = ['Building', 'Site', 'Facility'].freeze
     STANDARDS_TEMPLATES = ['DOE Ref Pre-1980', 'DOE Ref 1980-2004', '90.1-2004', '90.1-2007', '90.1-2010',
@@ -26,18 +26,18 @@ module BOSS
     OPERATIONS = ['create', 'replace'].freeze
     # Topology measures whose operation choice offers only 'create' (mirrors the measures' operation
     # choices; hvac_heating_with_terminal_cooling measure.rb:19-20).
-    CREATE_ONLY_MEASURES = [HvacTopologySelector::TERMINAL_COOLING_MEASURE].freeze
+    CREATE_ONLY_MEASURES = [HvacConfigurationMatcher::TERMINAL_COOLING_MEASURE].freeze
 
     Binding = Struct.new(:status, :step, :messages, keyword_init: true)
 
-    # @param result [HvacTopologySelector::Result]
+    # @param result [HvacConfigurationMatcher::Result]
     # @param operation [String] 'create' or 'replace'
     # @param standards_template [String] one of STANDARDS_TEMPLATES
     # @param zone_names [Array<String>, nil] exact model zone names for the result's premises;
     #   when given, the step uses zone_scope explicit_zone_names instead of all_model_zones
     # @return [Binding] status :bound with an OSW step spec, or the reason it cannot bind (:not_mappable
     #   for an operation other than 'create' on a CREATE_ONLY_MEASURES measure)
-    def bind(result, operation:, standards_template:, zone_names: nil)
+    def build(result, operation:, standards_template:, zone_names: nil)
       raise ArgumentError, "Unsupported operation '#{operation}'" if !OPERATIONS.include?(operation)
       if !STANDARDS_TEMPLATES.include?(standards_template)
         raise ArgumentError, "Unsupported standards_template '#{standards_template}'"

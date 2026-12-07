@@ -7,24 +7,24 @@
 # *******************************************************************************
 
 require 'rexml/document'
-require 'BOSS/hvac_topology_selector'
-require 'BOSS/hvac_target_binder'
+require 'BOSS/hvac_configuration_matcher'
+require 'BOSS/hvac_step_builder'
 require 'BOSS/premises_scope'
 
 module BOSS
   # Decides whether the baseline builds HVAC from split topology measures or keeps
   # create_typical_building_from_model HVAC.
   #
-  # Every binder step resolves to all model zones, so a topology plan allows one
+  # Every step-builder step resolves to all model zones, so a topology plan allows one
   # conditioning configuration plus, only when it builds no air loop (Result#air_loop nil), one
   # ventilation configuration (DOAS create rejects zones already on an air loop).
   # Results with the same measure and measure arguments are one configuration.
   # Premises that cover the modeled building count as that Building (PremisesScope).
   class BaselineHvacPlanner
     SIZING_MEASURE = 'apply_standard_hvac_sizing_and_efficiency'
-    VENTILATION_MEASURES = HvacTopologySelector::VENTILATION_MEASURES.values.map(&:last).freeze
-    TERMINAL_COOLING_MEASURE = HvacTopologySelector::TERMINAL_COOLING_MEASURE
-    RECOVERY_MEASURE = HvacTopologySelector::RECOVERY_MEASURE
+    VENTILATION_MEASURES = HvacConfigurationMatcher::VENTILATION_MEASURES.values.map(&:last).freeze
+    TERMINAL_COOLING_MEASURE = HvacConfigurationMatcher::TERMINAL_COOLING_MEASURE
+    RECOVERY_MEASURE = HvacConfigurationMatcher::RECOVERY_MEASURE
     HRV_TYPE = 'Heat recovery ventilator'
     # An audited HRV has no latent recovery. Latent 0 is the only modify_existing_heat_recovery
     # setting that stays physical on ComStock and 90.1 exchangers: the measure leaves the 75%-flow
@@ -35,12 +35,12 @@ module BOSS
                  arguments: { target_heat_exchanger_names: '*', effectiveness_metric: 'latent_effectiveness',
                               effectiveness: 0.0 } }.freeze
     # Standards building types with Kitchen or Dining space types in every 90.1 template; the
-    # restaurant types are excluded from ComStock recovery altogether (selector).
+    # restaurant types are excluded from ComStock recovery altogether (matcher).
     KITCHEN_DINING_BUILDING_TYPES = ['PrimarySchool', 'SecondarySchool', 'Hospital', 'LargeHotel', 'SuperMarket'].freeze
 
     WARN_BASES = [:policy, :approximation].freeze
 
-    # messages are the fallback reasons (empty on a topology plan). notes are the selector results
+    # messages are the fallback reasons (empty on a topology plan). notes are the matcher results
     # worth reporting on either path: non-blocking records, and matches that carry a basis or a message.
     Plan = Struct.new(:status, :steps, :messages, :notes, keyword_init: true) do
       def initialize(notes: [], **members)
@@ -64,19 +64,19 @@ module BOSS
       end
     end
 
-    # @param selector [HvacTopologySelector, nil] defaults to one built with allow_approximations and building_type
+    # @param matcher [HvacConfigurationMatcher, nil] defaults to one built with allow_approximations and building_type
     # @param allow_approximations [Boolean] whether records BOSS accepts by policy or as an
     #   approximation are allowed; when false they keep the mapping doc's blocking status
     # @param building_type [String, nil] the standards building type BOSS passes to create_typical
-    def initialize(selector: nil, binder: HvacTargetBinder.new, allow_approximations: true, building_type: nil)
+    def initialize(matcher: nil, step_builder: HvacStepBuilder.new, allow_approximations: true, building_type: nil)
       @building_type = building_type.is_a?(String) ? building_type : nil
-      @selector = selector || HvacTopologySelector.new(allow_approximations:, building_type: @building_type)
-      @binder = binder
+      @matcher = matcher || HvacConfigurationMatcher.new(allow_approximations:, building_type: @building_type)
+      @step_builder = step_builder
     end
 
     # @param hvac_systems [REXML::Element, nil] the facility HVACSystems element
     # @param standards_template [String] baseline create_typical template
-    # @param operation [String] binder operation for the conditioning step; ventilation is always created
+    # @param operation [String] step-builder operation for the conditioning step; ventilation is always created
     # @param include_system_ids [Array<String>, nil] when given, only these HVACSystems are planned
     # @param exclude_system_ids [Array<String>] HVACSystems left out, such as proposed scenario systems
     # @param building [PremisesScope::ModeledBuilding, REXML::Element, nil] the building BOSS models; boss.rb
@@ -88,12 +88,12 @@ module BOSS
       building = PremisesScope::ModeledBuilding.coerce(building)
       return fallback(['No HVACSystems in the facility.']) if hvac_systems.nil?
 
-      if !HvacTargetBinder::STANDARDS_TEMPLATES.include?(standards_template)
+      if !HvacStepBuilder::STANDARDS_TEMPLATES.include?(standards_template)
         return fallback(["Template '#{standards_template}' is not supported by the split HVAC measures " \
-                         "(#{HvacTargetBinder::STANDARDS_TEMPLATES.join(', ')})."])
+                         "(#{HvacStepBuilder::STANDARDS_TEMPLATES.join(', ')})."])
       end
 
-      results = @selector.select(hvac_systems, building:).select do |result|
+      results = @matcher.match(hvac_systems, building:).select do |result|
         (include_system_ids.nil? || include_system_ids.include?(result.hvac_system_id)) &&
           !exclude_system_ids.include?(result.hvac_system_id)
       end
@@ -129,8 +129,8 @@ module BOSS
       problems += recovery_problems(recovery_scope, recovery, results, conditioning, ventilation, building) if !recovery.empty?
       return fallback(problems, notes) if !problems.empty?
 
-      bindings = conditioning.map { |result| [result, @binder.bind(result, operation:, standards_template:)] } +
-                 ventilation.map { |result| [result, @binder.bind(result, operation: 'create', standards_template:)] }
+      bindings = conditioning.map { |result| [result, @step_builder.build(result, operation:, standards_template:)] } +
+                 ventilation.map { |result| [result, @step_builder.build(result, operation: 'create', standards_template:)] }
       unbound = bindings.reject { |_, binding| binding.status == :bound }
       if !unbound.empty?
         return fallback(unbound.map { |result, binding| describe(result, binding.status, binding.messages) }, notes)
@@ -174,7 +174,7 @@ module BOSS
     private
 
     # Only the central furnace variant of TERMINAL_COOLING_MEASURE builds an air loop, and it serves
-    # every zone in scope (the binder sends all model zones).
+    # every zone in scope (the step builder sends all model zones).
     def ventilation_problem(ventilation, host)
       if host.measure == TERMINAL_COOLING_MEASURE
         return "#{ventilation.configuration} cannot be added to #{host.configuration}: the furnace air loop already serves " \

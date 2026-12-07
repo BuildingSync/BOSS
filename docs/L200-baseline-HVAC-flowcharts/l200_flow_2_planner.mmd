@@ -3,8 +3,8 @@ flowchart TD
   NOSYS -- no --> FB
   NOSYS -- yes --> TPL{"Template supported?<br/>DOE Ref Pre-1980, DOE Ref 1980-2004,<br/>90.1-2004 … 90.1-2019"}
   TPL -- no --> FB
-  TPL -- yes --> SELECT["Run HvacTopologySelector"]
-  SELECT --> PROP["Drop results of proposed systems<br/>(named by a Measure's AlternativeSystemReplacement<br/>or ModifiedSystem; computed in boss.rb)"]
+  TPL -- yes --> MATCH["Run HvacConfigurationMatcher.match"]
+  MATCH --> PROP["Drop results of proposed systems<br/>(named by a Measure's AlternativeSystemReplacement<br/>or ModifiedSystem; computed in boss.rb)"]
   PROP --> ANY{"Any results left?"}
   ANY -- no --> FB
   ANY -- yes --> ALL{"No blocking result?<br/>(non-blocking results and matches<br/>with a basis or message become notes)"}
@@ -14,8 +14,8 @@ flowchart TD
   CFG --> REC["With recovery and one conditioning configuration,<br/>add recovery reasons: conditioning has an air_loop<br/>(RTU AC/HP, warm air furnace, PVAV/VAV HW reheat,<br/>central_gas_furnace pair); recovery links every<br/>air_loop delivery_id; recovery and host both<br/>the modeled Building; no ventilation;<br/>one HRV/ERV type"]
   REC --> ANYR{"Any reasons?<br/>(all reported together)"}
   ANYR -- yes --> FB
-  ANYR -- no --> BIND["HvacTargetBinder.bind<br/>conditioning: given operation (create/replace)<br/>ventilation: always create"]
-  BIND --> OK{"All bindings bound?<br/>(replace on hvac_heating_with_terminal_cooling:<br/>not_mappable)"}
+  ANYR -- no --> BUILD["HvacStepBuilder.build<br/>conditioning: given operation (create/replace)<br/>ventilation: always create"]
+  BUILD --> OK{"All bindings bound?<br/>(replace on hvac_heating_with_terminal_cooling:<br/>not_mappable)"}
   OK -- no --> FB
   OK -- yes --> SIZE["Steps: conditioning → ventilation →<br/>apply_standard_hvac_sizing_and_efficiency(template)<br/>→ ComStock recovery (audited recovery only)<br/>→ modify_existing_heat_recovery latent 0<br/>(audited HRV only)"]
   SIZE --> TOPO(["Plan :topology with steps and notes<br/>(kitchen/dining sentence for per_zone recovery hosts)"])
