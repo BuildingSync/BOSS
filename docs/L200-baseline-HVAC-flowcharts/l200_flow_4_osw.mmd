@@ -2,7 +2,7 @@ flowchart TD
   P{"Plan kind"} -- topology --> T1["create_typical_building_from_model<br/>add_hvac = false"]
   P -- "fallback, require_l200" --> X(["raise: L200 HVAC topology required<br/>but the baseline would fall back: reasons<br/>(no in.osw, no report)"])
   T1 --> T2["OSWArgPopulator.append_step for each planned step<br/>set_step_argument per step (no name collision)"]
-  T2 --> T3["Steps in order: conditioning → ventilation → sizing<br/>→ ComStock recovery → HRV latent-0 step (if planned)<br/>measure_paths include scenario_only repos<br/>buildingsync-measures-gem from<br/>vendor/external_measures"]
+  T2 --> T3["Steps in order: conditioning → ventilation → sizing<br/>→ ComStock recovery (if audited recovery)<br/>→ HRV latent-0 step (if audited HRV)<br/>measure_paths include scenario_only repos<br/>buildingsync-measures-gem from<br/>vendor/external_measures"]
   P -- fallback --> F1["create_typical_building_from_model<br/>add_hvac = true"]
   F1 --> F2["Log warning per reason:<br/>'Keeping create_typical_building_from_model HVAC: …'"]
   F2 --> F3["measure_paths exclude scenario_only repos<br/>(measures-gem install not required)"]
