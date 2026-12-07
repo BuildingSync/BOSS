@@ -7,24 +7,44 @@
 # *******************************************************************************
 
 require 'rexml/document'
-require 'BOSS/hvac_topology_selector'
-require 'BOSS/hvac_target_binder'
+require 'BOSS/boss_logger'
+require 'BOSS/hvac_configuration_matcher'
+require 'BOSS/hvac_step_builder'
 require 'BOSS/premises_scope'
 
 module BOSS
   # Decides whether the baseline builds HVAC from split topology measures or keeps
   # create_typical_building_from_model HVAC.
   #
-  # Every binder step resolves to all model zones, so a topology plan allows one
+  # Role: the whole baseline-HVAC pipeline. #plan runs step 1 (HvacConfigurationMatcher#match) and
+  # step 2 (HvacStepBuilder#build), with the checks between and after them. Its stages, in order,
+  # are private methods: check_inputs, match, exclude_proposed, collect_notes, check_matches, group,
+  # check_compatibility, build_steps and add_sizing_and_recovery. A stage that finds a reason to
+  # fall back ends the plan there (fall_back!).
+  # Logging: #plan logs one planning block to BOSS.BOSS_logger in the populate-block style of
+  #   osw_arg_populator.rb: one '- <stage>...' line per logged stage, the matched records and notes, and
+  #   any fallback reasons. match and collect_notes log no line of their own; check_matches reports
+  #   them as 'matching HVAC records', after exclude_proposed, and lists only the records that remain.
+  #   When a stage raises, the block logged so far ends with the error. The matcher and step builder
+  #   do not log.
+  # In: the facility HVACSystems element, the standards template, the HVACSystem IDs to leave out
+  #   (proposed systems), and the modeled building (PremisesScope).
+  # Out: a Plan. :topology carries the ordered OSW steps (one per configuration, then sizing and any
+  #   recovery steps); :fallback carries the reasons. Both carry the notes.
+  # Called by: Boss.plan_baseline_hvac (boss.rb), which also calls proposed_system_ids. Boss puts the
+  #   steps in the baseline OSW and writes the plan to baseline/hvac_mapping_report.json.
+  # Flowchart: docs/L200-baseline-HVAC-flowcharts/l200_flow_2_planner.mmd.
+  #
+  # Every step-builder step resolves to all model zones, so a topology plan allows one
   # conditioning configuration plus, only when it builds no air loop (Result#air_loop nil), one
   # ventilation configuration (DOAS create rejects zones already on an air loop).
   # Results with the same measure and measure arguments are one configuration.
   # Premises that cover the modeled building count as that Building (PremisesScope).
   class BaselineHvacPlanner
     SIZING_MEASURE = 'apply_standard_hvac_sizing_and_efficiency'
-    VENTILATION_MEASURES = HvacTopologySelector::VENTILATION_MEASURES.values.map(&:last).freeze
-    TERMINAL_COOLING_MEASURE = HvacTopologySelector::TERMINAL_COOLING_MEASURE
-    RECOVERY_MEASURE = HvacTopologySelector::RECOVERY_MEASURE
+    VENTILATION_MEASURES = HvacConfigurationMatcher::VENTILATION_MEASURES.values.map(&:last).freeze
+    TERMINAL_COOLING_MEASURE = HvacConfigurationMatcher::TERMINAL_COOLING_MEASURE
+    RECOVERY_MEASURE = HvacConfigurationMatcher::RECOVERY_MEASURE
     HRV_TYPE = 'Heat recovery ventilator'
     # An audited HRV has no latent recovery. Latent 0 is the only modify_existing_heat_recovery
     # setting that stays physical on ComStock and 90.1 exchangers: the measure leaves the 75%-flow
@@ -35,12 +55,17 @@ module BOSS
                  arguments: { target_heat_exchanger_names: '*', effectiveness_metric: 'latent_effectiveness',
                               effectiveness: 0.0 } }.freeze
     # Standards building types with Kitchen or Dining space types in every 90.1 template; the
-    # restaurant types are excluded from ComStock recovery altogether (selector).
+    # restaurant types are excluded from ComStock recovery altogether (matcher).
     KITCHEN_DINING_BUILDING_TYPES = ['PrimarySchool', 'SecondarySchool', 'Hospital', 'LargeHotel', 'SuperMarket'].freeze
 
     WARN_BASES = [:policy, :approximation].freeze
 
-    # messages are the fallback reasons (empty on a topology plan). notes are the selector results
+    # The group stage's output. grouped is the non-recovery matches before merging; conditioning and
+    # ventilation are merged configurations; recovery is the recovery matches and recovery_scope their merge.
+    Groups = Struct.new(:grouped, :conditioning, :ventilation, :recovery, :recovery_scope, keyword_init: true)
+    private_constant :Groups
+
+    # messages are the fallback reasons (empty on a topology plan). notes are the matcher results
     # worth reporting on either path: non-blocking records, and matches that carry a basis or a message.
     Plan = Struct.new(:status, :steps, :messages, :notes, keyword_init: true) do
       def initialize(notes: [], **members)
@@ -64,19 +89,19 @@ module BOSS
       end
     end
 
-    # @param selector [HvacTopologySelector, nil] defaults to one built with allow_approximations and building_type
+    # @param matcher [HvacConfigurationMatcher, nil] defaults to one built with allow_approximations and building_type
     # @param allow_approximations [Boolean] whether records BOSS accepts by policy or as an
     #   approximation are allowed; when false they keep the mapping doc's blocking status
     # @param building_type [String, nil] the standards building type BOSS passes to create_typical
-    def initialize(selector: nil, binder: HvacTargetBinder.new, allow_approximations: true, building_type: nil)
+    def initialize(matcher: nil, step_builder: HvacStepBuilder.new, allow_approximations: true, building_type: nil)
       @building_type = building_type.is_a?(String) ? building_type : nil
-      @selector = selector || HvacTopologySelector.new(allow_approximations:, building_type: @building_type)
-      @binder = binder
+      @matcher = matcher || HvacConfigurationMatcher.new(allow_approximations:, building_type: @building_type)
+      @step_builder = step_builder
     end
 
     # @param hvac_systems [REXML::Element, nil] the facility HVACSystems element
     # @param standards_template [String] baseline create_typical template
-    # @param operation [String] binder operation for the conditioning step; ventilation is always created
+    # @param operation [String] step-builder operation for the conditioning step; ventilation is always created
     # @param include_system_ids [Array<String>, nil] when given, only these HVACSystems are planned
     # @param exclude_system_ids [Array<String>] HVACSystems left out, such as proposed scenario systems
     # @param building [PremisesScope::ModeledBuilding, REXML::Element, nil] the building BOSS models; boss.rb
@@ -85,79 +110,38 @@ module BOSS
     # @return [Plan] :topology with ordered OSW steps, or :fallback with the reasons
     def plan(hvac_systems, standards_template, operation: 'create', include_system_ids: nil, exclude_system_ids: [],
              building: PremisesScope.modeled_building(hvac_systems))
+      @log = []
       building = PremisesScope::ModeledBuilding.coerce(building)
-      return fallback(['No HVACSystems in the facility.']) if hvac_systems.nil?
-
-      if !HvacTargetBinder::STANDARDS_TEMPLATES.include?(standards_template)
-        return fallback(["Template '#{standards_template}' is not supported by the split HVAC measures " \
-                         "(#{HvacTargetBinder::STANDARDS_TEMPLATES.join(', ')})."])
+      # Each stage returns its result, or ends the plan with fall_back! (thrown to this catch).
+      plan = catch(:fallback) do
+        check_inputs(hvac_systems, standards_template)
+        results = exclude_proposed(match(hvac_systems, building), hvac_systems, include_system_ids, exclude_system_ids)
+        notes = collect_notes(results)
+        matches = check_matches(results, notes)
+        groups = group(matches, hvac_systems.document, building)
+        check_compatibility(groups, matches, hvac_systems.document, building, notes)
+        steps = build_steps(groups, operation, standards_template, notes)
+        steps = add_sizing_and_recovery(steps, groups.recovery, standards_template)
+        Plan.new(status: :topology, steps:, messages: [],
+                 notes: kitchen_dining_notes(notes, groups.recovery, groups.conditioning.first))
       end
-
-      results = @selector.select(hvac_systems, building:).select do |result|
-        (include_system_ids.nil? || include_system_ids.include?(result.hvac_system_id)) &&
-          !exclude_system_ids.include?(result.hvac_system_id)
-      end
-      return fallback(['No HVACSystem records.']) if results.empty?
-
-      # Notes are collected before merge, which keeps only the first member of a group.
-      notes = results.select { |result| !result.blocking? || (result.status == :match && (result.basis || !result.messages.empty?)) }
-      matches = results.select { |result| result.status == :match }
-      blocking = results.select { |result| result.status != :match && result.blocking? }
-      return fallback(blocking.map { |result| describe(result, result.status, result.messages) }, notes) if !blocking.empty?
-
-      recovery, results = matches.partition { |result| result.measure == RECOVERY_MEASURE }
-      groups = results.group_by { |result| [result.measure, result.measure_arguments || {}] }.values
-                      .map { |members| merge(members, hvac_systems, building) }
-      ventilation, conditioning = groups.partition { |result| VENTILATION_MEASURES.include?(result.measure) }
-      recovery_scope = recovery.empty? ? nil : merge(recovery, hvac_systems, building)
-      # Whole-building premises must be the modeled building. Each match is checked on its own premises,
-      # so the message names the HVACSystem to fix; merged groups hold the same offending premises.
-      problems = matches.flat_map do |r|
-        PremisesScope.identity_problems(member_label(r), r.premises || [], hvac_systems.document, building:)
-      end.uniq
-      if conditioning.empty?
-        only_notes = ventilation.empty? && recovery.empty?
-        problems << "Expected one conditioning configuration, found 0#{'; the HVAC records carry only notes' if only_notes}."
-      elsif conditioning.length > 1
-        problems << "Expected one conditioning configuration, found #{conditioning.length}; " \
-                    'zone-level binding is not supported.'
-      end
-      problems << "Expected at most one ventilation configuration, found #{ventilation.length}." if ventilation.length > 1
-      if !ventilation.empty? && conditioning.length == 1 && !conditioning.first.air_loop.nil?
-        problems << ventilation_problem(ventilation.first, conditioning.first)
-      end
-      problems += recovery_problems(recovery_scope, recovery, results, conditioning, ventilation, building) if !recovery.empty?
-      return fallback(problems, notes) if !problems.empty?
-
-      bindings = conditioning.map { |result| [result, @binder.bind(result, operation:, standards_template:)] } +
-                 ventilation.map { |result| [result, @binder.bind(result, operation: 'create', standards_template:)] }
-      unbound = bindings.reject { |_, binding| binding.status == :bound }
-      if !unbound.empty?
-        return fallback(unbound.map { |result, binding| describe(result, binding.status, binding.messages) }, notes)
-      end
-
-      sizing_step = { measure_dir_name: SIZING_MEASURE, arguments: { standards_template: } }
-      steps = bindings.map { |_, binding| binding.step } + [sizing_step]
-      # ComStock's guard always triggers its own sizing run here, because nothing in this chain
-      # hard-sets ControllerOutdoorAir max OA. That run comes after the sizing step and before ComStock
-      # adds recovery, so from then on the model's attached sizing results are ComStock's.
-      steps << { measure_dir_name: RECOVERY_MEASURE, arguments: {} } if !recovery.empty?
-      # recovery_problems guarantees every air loop is an audited-recovery host loop, so HRV_STEP's
-      # '*' retunes the 90.1 code exchangers on those loops too, on purpose.
-      steps << HRV_STEP if recovery.any? { |r| r.measure_arguments['ventilation_type'] == HRV_TYPE }
-      Plan.new(status: :topology, steps:, messages: [], notes: kitchen_dining_notes(notes, recovery, conditioning.first))
+      log_plan(plan)
+      plan
+    rescue StandardError => e
+      log_plan(nil, e)
+      raise
     end
+
+    # The measure elements that name a system as proposed.
+    PROPOSED_REFS_XPATH = "//*[local-name()='Measure']/*[local-name()='TypeOfMeasure']//" \
+                          "*[local-name()='AlternativeSystemReplacement' or local-name()='ModifiedSystem']"
 
     # @return [Array<String>] HVACSystem IDs that measures name as alternatives or modified systems
     def self.proposed_system_ids(hvac_systems)
       return [] if hvac_systems.nil?
 
       system_ids = _system_ids(hvac_systems)
-      refs = REXML::XPath.match(
-        hvac_systems.document,
-        "//*[local-name()='Measure']/*[local-name()='TypeOfMeasure']//" \
-        "*[local-name()='AlternativeSystemReplacement' or local-name()='ModifiedSystem']/@IDref"
-      ).map(&:value)
+      refs = REXML::XPath.match(hvac_systems.document, "#{PROPOSED_REFS_XPATH}/@IDref").map(&:value)
       refs.uniq & system_ids
     end
 
@@ -173,8 +157,222 @@ module BOSS
 
     private
 
+    # Stage: the facility has HVACSystems and the template is one the split HVAC measures support.
+    def check_inputs(hvac_systems, standards_template)
+      log_stage('checking inputs')
+      fall_back!(['No HVACSystems in the facility.'], level: :info) if hvac_systems.nil?
+      count = self.class._system_ids(hvac_systems).length
+      systems = "#{count} HVACSystem#{'s' if count != 1}"
+      supported = HvacStepBuilder::STANDARDS_TEMPLATES.include?(standards_template)
+      log_detail(supported ? "#{systems}; template #{standards_template} (supported)" : systems)
+      log_detail("building type: #{@building_type || 'none'}")
+      return if supported
+
+      fall_back!(["Template '#{standards_template}' is not supported by the split HVAC measures " \
+                  "(#{HvacStepBuilder::STANDARDS_TEMPLATES.join(', ')})."],
+                 level: detailed_records?(hvac_systems) ? :warn : :info)
+    end
+
+    # Stage: step 1, one Result per Delivery and per OtherHVACSystem.
+    def match(hvac_systems, building) = @matcher.match(hvac_systems, building:)
+
+    # Stage: leave out the results of proposed systems (exclude_system_ids) and, when
+    # include_system_ids is given, of every HVACSystem not in it.
+    def exclude_proposed(results, hvac_systems, include_system_ids, exclude_system_ids)
+      log_stage('excluding proposed systems')
+      kept = results.select do |result|
+        (include_system_ids.nil? || include_system_ids.include?(result.hvac_system_id)) &&
+          !exclude_system_ids.include?(result.hvac_system_id)
+      end
+      excluded = results.map(&:hvac_system_id).uniq - kept.map(&:hvac_system_id)
+      log_detail('none') if excluded.empty?
+      excluded.each { |id| log_detail("excluded #{id} (#{exclusion_reasons(id, hvac_systems, include_system_ids, exclude_system_ids)})") }
+      fall_back!(['No HVACSystem records.'], level: :info) if kept.empty?
+      kept
+    end
+
+    # Why exclude_proposed left an HVACSystem out: each measure element that names it as proposed
+    # ("AlternativeSystemReplacement in Measure-3"), and whether include_system_ids leaves it out.
+    def exclusion_reasons(id, hvac_systems, include_system_ids, exclude_system_ids)
+      reasons = []
+      if exclude_system_ids.include?(id)
+        refs = REXML::XPath.match(hvac_systems.document, self.class::PROPOSED_REFS_XPATH).select { |ref| ref.attributes['IDref'] == id }
+        measures = refs.map { |ref| "#{ref.name} in #{REXML::XPath.first(ref, "ancestor::*[local-name()='Measure'][1]")&.attributes&.[]('ID')}" }
+        reasons += measures.empty? ? ['in exclude_system_ids'] : measures.uniq
+      end
+      reasons << 'not in include_system_ids' if !include_system_ids.nil? && !include_system_ids.include?(id)
+      reasons.join('; ')
+    end
+
+    # Stage: the results worth reporting on either path: non-blocking records, and matches that carry
+    # a basis or a message. Notes are collected before group merges, which keeps only the first member.
+    def collect_notes(results)
+      results.select { |result| !result.blocking? || (result.status == :match && (result.basis || !result.messages.empty?)) }
+    end
+
+    # Stage: no result blocks the plan. Logged as the matching stage: the matcher ran before
+    # exclude_proposed, but the log lists only the records that remain, then the notes.
+    # @return [Array<Result>] the matches
+    def check_matches(results, notes)
+      log_stage('matching HVAC records')
+      results.each { |result| log_record(result) }
+      @log << :notes
+      blocking = results.select { |result| result.status != :match && result.blocking? }
+      if !blocking.empty?
+        # Only family-level data is an L100 file by design, not a problem (fix plan D4 logging).
+        level = results.all? { |result| family_level?(result) } ? :info : :warn
+        fall_back!(blocking.map { |result| describe(result, result.status, result.messages) }, notes, level:)
+      end
+      results.select { |result| result.status == :match }
+    end
+
+    # Stage: split off recovery matches; group the rest by measure and measure arguments, merging each
+    # group's premises; split the groups into conditioning and ventilation.
+    def group(matches, document, building)
+      recovery, grouped = matches.partition { |result| result.measure == RECOVERY_MEASURE }
+      groups = grouped.group_by { |result| [result.measure, result.measure_arguments || {}] }.values
+                      .map { |members| merge(members, document, building) }
+      ventilation, conditioning = groups.partition { |result| VENTILATION_MEASURES.include?(result.measure) }
+      recovery_scope = recovery.empty? ? nil : merge(recovery, document, building)
+      log_groups(conditioning, ventilation, recovery_scope)
+      Groups.new(grouped:, conditioning:, ventilation:, recovery:, recovery_scope:)
+    end
+
+    # Stage: whole-building premises are the modeled building, the configurations fit the zone scope,
+    # and recovery fits its host. Every problem is reported together.
+    def check_compatibility(groups, matches, document, building, notes)
+      log_stage('checking compatibility')
+      conditioning = groups.conditioning
+      ventilation = groups.ventilation
+      recovery = groups.recovery
+      # Each match is checked on its own premises, so the message names the HVACSystem to fix;
+      # merged groups hold the same offending premises.
+      problems = matches.flat_map do |r|
+        PremisesScope.identity_problems(member_label(r), r.premises || [], document, building:)
+      end.uniq
+      if conditioning.empty?
+        only_notes = ventilation.empty? && recovery.empty?
+        problems << "Expected one conditioning configuration, found 0#{'; the HVAC records carry only notes' if only_notes}."
+      elsif conditioning.length > 1
+        problems << "Expected one conditioning configuration, found #{conditioning.length}; " \
+                    'zone-level binding is not supported.'
+      end
+      problems << "Expected at most one ventilation configuration, found #{ventilation.length}." if ventilation.length > 1
+      if !ventilation.empty? && conditioning.length == 1 && !conditioning.first.air_loop.nil?
+        problems << ventilation_problem(ventilation.first, conditioning.first)
+      end
+      if !recovery.empty?
+        problems += recovery_problems(groups.recovery_scope, recovery, groups.grouped, conditioning, ventilation, building)
+      end
+      fall_back!(problems, notes) if !problems.empty?
+      log_detail('ok')
+    end
+
+    # Stage: step 2, one OSW step per configuration (conditioning first; ventilation always creates).
+    def build_steps(groups, operation, standards_template, notes)
+      log_stage('building steps')
+      bindings = groups.conditioning.map { |result| [result, @step_builder.build(result, operation:, standards_template:)] } +
+                 groups.ventilation.map { |result| [result, @step_builder.build(result, operation: 'create', standards_template:)] }
+      unbound = bindings.reject { |_, binding| binding.status == :bound }
+      if !unbound.empty?
+        fall_back!(unbound.map { |result, binding| describe(result, binding.status, binding.messages) }, notes)
+      end
+      steps = bindings.map { |_, binding| binding.step }
+      steps.each { |step| log_step(step) }
+      steps
+    end
+
+    # Stage: the sizing step, then ComStock recovery and the HRV retune when recovery was audited.
+    def add_sizing_and_recovery(steps, recovery, standards_template)
+      log_stage('adding sizing and recovery')
+      count = steps.length
+      steps += [{ measure_dir_name: SIZING_MEASURE, arguments: { standards_template: } }]
+      # ComStock's guard always triggers its own sizing run here, because nothing in this chain
+      # hard-sets ControllerOutdoorAir max OA. That run comes after the sizing step and before ComStock
+      # adds recovery, so from then on the model's attached sizing results are ComStock's.
+      steps << { measure_dir_name: RECOVERY_MEASURE, arguments: {} } if !recovery.empty?
+      # recovery_problems guarantees every air loop is an audited-recovery host loop, so HRV_STEP's
+      # '*' retunes the 90.1 code exchangers on those loops too, on purpose.
+      steps << HRV_STEP if recovery.any? { |r| r.measure_arguments['ventilation_type'] == HRV_TYPE }
+      steps.drop(count).each { |step| log_step(step) }
+      log_detail("#{steps.length} steps")
+      steps
+    end
+
+    # Ends #plan with a fallback Plan, logging each reason as a detail line of the current stage.
+    # level: the fix plan's suggested rule (D4 logging, open question "level"): :info when no HVACSystem
+    # is left to plan (none in the file, or all are proposed) or the file has only family-level data
+    # (no Delivery or OtherHVACSystem records); :warn otherwise, since that is when detailed records
+    # exist but fail a check and someone expected detailed HVAC.
+    def fall_back!(messages, notes = [], level: :warn)
+      messages.each { |message| log_detail(message, level) }
+      throw :fallback, fallback(messages, notes)
+    end
+
+    # A system-level missing_input: the HVACSystem has no Delivery or OtherHVACSystem records, so the
+    # file carries at most family-level data for it (HvacConfigurationMatcher#_select_system).
+    def family_level?(result)
+      result.status == :missing_input && result.record_ids == [result.hvac_system_id]
+    end
+
+    def detailed_records?(hvac_systems)
+      ['HVACSystem/HeatingAndCoolingSystems/Deliveries/Delivery', 'HVACSystem/OtherHVACSystems/OtherHVACSystem'].any? do |path|
+        !HvacConfigurationMatcher::Context.nodes(hvac_systems, path).empty?
+      end
+    end
+
+    # The planning block is collected while the stages run and logged once the plan is known, so the
+    # notes (final after kitchen_dining_notes) print in the matching stage where :notes was recorded.
+    def log_stage(name) = @log << [:info, "|\t- #{name}..."]
+    def log_detail(text, level = :info) = @log << [level, "|\t  #{text}"]
+    def log_item(text) = @log << [:info, "|\t|\t- #{text}"]
+
+    def log_record(result)
+      kind = [result.status, result.basis, ('non-blocking' if !result.blocking?)].compact.join(', ')
+      what = result.status == :match ? "#{result.configuration} -> #{result.measure}" : result.configuration || 'no configuration'
+      ids = Array(result.record_ids)
+      label = [[], [result.hvac_system_id]].include?(ids) ? result.hvac_system_id : "#{ids.join(', ')} (#{result.hvac_system_id})"
+      log_item("#{label}: #{[what, "(#{kind})"].compact.join(' ')}")
+    end
+
+    def log_groups(conditioning, ventilation, recovery_scope)
+      log_stage('grouping configurations')
+      log_detail("#{conditioning.length} conditioning, #{ventilation.length} ventilation" \
+                 "#{', 1 recovery' if recovery_scope}")
+      conditioning.each { |result| log_item("conditioning: #{result.configuration} -> #{result.measure}") }
+      ventilation.each { |result| log_item("ventilation: #{result.configuration} -> #{result.measure}") }
+      log_item("recovery: #{recovery_scope.configuration} -> #{recovery_scope.measure}") if recovery_scope
+    end
+
+    def log_step(step)
+      arguments = step[:arguments]
+      topology = arguments[:topology_measure] && " (#{arguments[:topology_measure]})"
+      scope = [arguments[:operation], arguments[:zone_scope]].compact
+      log_item("#{step[:measure_dir_name]}#{topology}#{": #{scope.join(', ')}" if !scope.empty?}")
+    end
+
+    # error: a stage raised, so there is no plan; the block ends with the error.
+    def log_plan(plan, error = nil)
+      logger = BOSS.BOSS_logger
+      logger.info(BOSS.banner('planning baseline HVAC'))
+      @log.each do |entry|
+        if entry == :notes
+          plan&.note_entries&.each { |note| logger.send(note[:level], "|\t  note: #{note[:text]}") }
+        else
+          logger.send(*entry)
+        end
+      end
+      if error
+        logger.error("|\t  planning failed: #{error.class}: #{error.message}")
+        logger.info(BOSS.banner('planning failed.'))
+      else
+        logger.info(BOSS.banner(plan.topology? ? 'planned: detailed HVAC (topology).' : 'planned: create_typical HVAC (fallback).'))
+      end
+      logger.info('')
+    end
+
     # Only the central furnace variant of TERMINAL_COOLING_MEASURE builds an air loop, and it serves
-    # every zone in scope (the binder sends all model zones).
+    # every zone in scope (the step builder sends all model zones).
     def ventilation_problem(ventilation, host)
       if host.measure == TERMINAL_COOLING_MEASURE
         return "#{ventilation.configuration} cannot be added to #{host.configuration}: the furnace air loop already serves " \
@@ -232,10 +430,10 @@ module BOSS
       end
     end
 
-    def merge(members, hvac_systems, building)
+    def merge(members, document, building)
       merged = members.first.dup
       merged.premises = self.class.normalize_premises(members.flat_map { |member| member.premises || [] }.uniq,
-                                                      hvac_systems.document, building:)
+                                                      document, building:)
       merged
     end
 

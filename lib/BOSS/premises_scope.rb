@@ -9,13 +9,22 @@
 require 'rexml/document'
 
 module BOSS
-  # Normalizes LinkedPremises references, so the selector's pairing and the planner's merge read
+  # Normalizes LinkedPremises references, so the matcher's pairing and the planner's merge read
   # the same scope. Premises are [{ type: 'Section', id: 'Section-1' }, ...].
   #
   # This is the single seam for premises scope: the modeled-building helper (ModeledBuilding,
   # modeled_building) lives here, and callers pass its result along rather than looking up Buildings.
+  #
+  # Role: a helper for BaselineHvacPlanner#plan and its step 1 (HvacConfigurationMatcher#match);
+  # not a step itself.
+  # In: LinkedPremises references, the BuildingSync document, and the modeled building.
+  # Out: normalized premises (premises that cover the modeled building become that Building),
+  #   comparison keys and overlap checks, and reasons when premises name a building BOSS does not model.
+  # Called by: HvacConfigurationMatcher#match (pairing and scope keys) and BaselineHvacPlanner#plan
+  #   (the default modeled building, merging premises per configuration, identity_problems).
+  #   It does not log.
   module PremisesScope
-    # Premise types that cover a whole building (as HvacTargetBinder::WHOLE_BUILDING_PREMISES binds them).
+    # Premise types that cover a whole building (as HvacStepBuilder::WHOLE_BUILDING_PREMISES binds them).
     WHOLE_BUILDING_TYPES = ['Building', 'Site', 'Facility'].freeze
 
     # The Building BOSS models. This mirrors BuildingSyncReader#initialize (buildingsync_reader.rb:27-29),
@@ -148,8 +157,8 @@ module BOSS
     end
 
     # Whether two scopes can share zones: they link the same premise, or one links a whole-building
-    # premise (a Building, its 'Whole building' Section, or a Site or Facility, which the binder also
-    # binds to every model zone; HvacTargetBinder::WHOLE_BUILDING_PREMISES) and the other links
+    # premise (a Building, its 'Whole building' Section, or a Site or Facility, which the step builder also
+    # binds to every model zone; HvacStepBuilder::WHOLE_BUILDING_PREMISES) and the other links
     # anything in that building. A Site, a Facility, or a premise whose building cannot be found is
     # taken to share every building.
     # @param first [Array<Hash>] premises, as from key
@@ -180,9 +189,9 @@ module BOSS
     # One sentence per premise that names something other than the modeled building: a Building, Site
     # or Facility that is not the modeled building as a whole (ModeledBuilding#covers?), or a Section,
     # Space or ThermalZone of another building. Parts of the modeled building and Section, Space or
-    # ThermalZone IDs that are not in the file get no sentence; the binder reports those.
+    # ThermalZone IDs that are not in the file get no sentence; the step builder reports those.
     # @param label [String] names the system, such as "PTAC (HVACSystem HVACSystem-1)"
-    # @param premises [Array<Hash>] premises, as the selector reads them
+    # @param premises [Array<Hash>] premises, as the matcher reads them
     # @param building [ModeledBuilding, nil] the modeled building; nil means none
     # @return [Array<String>] without repeats
     def self.identity_problems(label, premises, document, building: modeled_building(document))

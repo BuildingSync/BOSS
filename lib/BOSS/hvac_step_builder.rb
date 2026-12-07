@@ -7,37 +7,48 @@
 # *******************************************************************************
 
 require 'json'
-require 'BOSS/hvac_topology_selector'
+require 'BOSS/hvac_configuration_matcher'
 
 module BOSS
-  # Binds a matched HvacTopologySelector result to model zones.
+  # Builds the OSW step for a matched HvacConfigurationMatcher result, binding its premises to model zones.
+  #
+  # Role: step 2 of BaselineHvacPlanner#plan (step 1 is HvacConfigurationMatcher#match).
+  # In: one configuration (a matcher Result whose premises the planner has merged), the operation,
+  #   the standards template, and optionally the exact model zone names.
+  # Out: a Binding. :bound carries one apply_hvac_topology_to_zone_scope step; any other status
+  #   carries the reason, and the planner then falls back.
+  # Called by: BaselineHvacPlanner#plan only, once per conditioning or ventilation configuration.
+  #   It does not log; the planner reports what it returns.
+  # Flowchart: docs/L200-baseline-HVAC-flowcharts/l200_flow_3_step_builder.mmd.
   #
   # BOSS baseline geometry is generated (create_bar_from_building_type_ratios), so model zones
   # have no BuildingSync IDs. Whole-building premises resolve to every model zone at run time
   # through buildingsync-measures-gem apply_hvac_topology_to_zone_scope. Other premises bind only
   # when the caller passes the exact model zone names; otherwise they return :missing_input.
   # The planner has already checked that whole-building premises are the modeled building
-  # (PremisesScope.identity_problems); bind checks their type only.
-  class HvacTargetBinder
+  # (PremisesScope.identity_problems); build checks their type only.
+  class HvacStepBuilder
     BINDING_MEASURE = 'apply_hvac_topology_to_zone_scope'
     WHOLE_BUILDING_PREMISES = ['Building', 'Site', 'Facility'].freeze
+    # Templates the split HVAC measures support. BaselineHvacPlanner#plan checks the template against
+    # this list before step 1 and falls back when it is not here; build raises for any other.
     STANDARDS_TEMPLATES = ['DOE Ref Pre-1980', 'DOE Ref 1980-2004', '90.1-2004', '90.1-2007', '90.1-2010',
                            '90.1-2013', '90.1-2016', '90.1-2019'].freeze
     OPERATIONS = ['create', 'replace'].freeze
     # Topology measures whose operation choice offers only 'create' (mirrors the measures' operation
     # choices; hvac_heating_with_terminal_cooling measure.rb:19-20).
-    CREATE_ONLY_MEASURES = [HvacTopologySelector::TERMINAL_COOLING_MEASURE].freeze
+    CREATE_ONLY_MEASURES = [HvacConfigurationMatcher::TERMINAL_COOLING_MEASURE].freeze
 
     Binding = Struct.new(:status, :step, :messages, keyword_init: true)
 
-    # @param result [HvacTopologySelector::Result]
+    # @param result [HvacConfigurationMatcher::Result]
     # @param operation [String] 'create' or 'replace'
     # @param standards_template [String] one of STANDARDS_TEMPLATES
     # @param zone_names [Array<String>, nil] exact model zone names for the result's premises;
     #   when given, the step uses zone_scope explicit_zone_names instead of all_model_zones
     # @return [Binding] status :bound with an OSW step spec, or the reason it cannot bind (:not_mappable
     #   for an operation other than 'create' on a CREATE_ONLY_MEASURES measure)
-    def bind(result, operation:, standards_template:, zone_names: nil)
+    def build(result, operation:, standards_template:, zone_names: nil)
       raise ArgumentError, "Unsupported operation '#{operation}'" if !OPERATIONS.include?(operation)
       if !STANDARDS_TEMPLATES.include?(standards_template)
         raise ArgumentError, "Unsupported standards_template '#{standards_template}'"

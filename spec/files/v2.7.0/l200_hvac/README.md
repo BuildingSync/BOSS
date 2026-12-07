@@ -21,8 +21,8 @@ The `l200_*.xml` files are generated; edit `generate.rb` rather than the XML, th
 ruby spec/files/v2.7.0/l200_hvac/generate.rb
 ```
 
-- `CONDITIONING` defines one conditioning configuration per supported selector rule
-  (`DELIVERY_RULES` rows with status `:match` in `lib/BOSS/hvac_topology_selector.rb`), plus the
+- `CONDITIONING` defines one conditioning configuration per supported matcher rule
+  (`DELIVERY_RULES` rows with status `:match` in `lib/BOSS/hvac_configuration_matcher.rb`), plus the
   electric and hot-water baseboard pairs of `hvac_heating_with_terminal_cooling`. A spec,
   `spec/tests/unit/l200_hvac_fixtures_spec.rb`, checks that every `:match` row and every pair
   variant has a fixture.

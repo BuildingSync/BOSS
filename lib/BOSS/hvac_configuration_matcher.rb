@@ -10,8 +10,17 @@ require 'rexml/document'
 require 'BOSS/premises_scope'
 
 module BOSS
-  # Selects split HVAC topology measures from detailed BuildingSync HVACSystem data using
+  # Matches detailed BuildingSync HVACSystem data to split HVAC topology measures using
   # the predicates in buildingsync-measures-gem docs/HVAC_MAPPING_AND_MIGRATION.md.
+  #
+  # Role: step 1 of BaselineHvacPlanner#plan (step 2 is HvacStepBuilder#build).
+  # In: an HVACSystems element and the modeled building (PremisesScope). It reads the XML only;
+  #   it needs no model and no template.
+  # Out: an Array of Result. A match names the configuration, its topology measure and measure
+  #   arguments, and its premises; any other status carries the reason it does not match.
+  # Called by: BaselineHvacPlanner#plan, which filters, groups and checks the results.
+  #   It does not log; the planner reports what it returns.
+  # Flowchart: docs/L200-baseline-HVAC-flowcharts/l200_flow_1_matcher.mmd.
   #
   # Every conditioning Delivery and every OtherHVACSystem is covered by exactly one Result, so no
   # constituent is dropped; a heating_with_terminal_cooling configuration covers its heating-only and
@@ -19,7 +28,7 @@ module BOSS
   # yields its own note Result. Model zone resolution, call grouping, and quantity-vs-zone-count
   # guards need the model crosswalk and are left to later steps; results carry the
   # LinkedPremises references and a group_key for that work.
-  class HvacTopologySelector
+  class HvacConfigurationMatcher
     STATUSES = [:match, :mapping_gap, :not_mappable, :missing_input, :conflicting_input, :no_hvac, :integrated].freeze
 
     # Why a result may go ahead without being a plain match:
@@ -630,8 +639,8 @@ module BOSS
       'electric_baseboard' => 'Electric baseboard with cooling-only PTAC'
     }.freeze
     PAIRING = 'Pairing heating-only and cooling-only PTAC deliveries'
-    # The binder sends zone_scope all_model_zones, so the measure also equips zones with no thermostat.
-    # Drop this clause when the binder targets conditioned_model_zones (fix-plan item 8).
+    # The step builder sends zone_scope all_model_zones, so the measure also equips zones with no thermostat.
+    # Drop this clause when the step builder targets conditioned_model_zones (fix-plan item 8).
     TERMINAL_COOLING_ZONE_SCOPE = ', including any zone without a thermostat'
     # Heating variants whose measure call builds one shared plant or furnace, so every heating
     # delivery it covers must name the same one: [Context reader, plural, singular, what is built].
@@ -745,7 +754,7 @@ module BOSS
     # @param building [PremisesScope::ModeledBuilding, REXML::Element, nil] the building BOSS models, for
     #   premises scope; defaults to the first Facility / Site / Building of hvac_systems' document; nil means none
     # @return [Array<Result>]
-    def select(hvac_systems, building: PremisesScope.modeled_building(hvac_systems))
+    def match(hvac_systems, building: PremisesScope.modeled_building(hvac_systems))
       @building = PremisesScope::ModeledBuilding.coerce(building)
       unpaired = []
       results = Context.nodes(hvac_systems, 'HVACSystem').flat_map { |sys| _select_system(sys, unpaired) }
@@ -1086,7 +1095,7 @@ module BOSS
 
     # Two configurations on overlapping premises would put two heating_with_terminal_cooling systems in
     # the same zones; mapping doc line 97 forbids conditioning deliveries that overlap zones. The
-    # planner merges same-argument pairs without checking, so the selector blocks them here.
+    # planner merges same-argument pairs without checking, so the matcher blocks them here.
     # @return [Array(Array<Result>, Array)] blocking results, and the groups they replace
     def _terminal_cooling_overlap(sys, groups)
       doc = sys.document
@@ -1889,7 +1898,7 @@ module BOSS
       own.empty? ? _linked_premises(sys) : own
     end
 
-    # PremisesScope.key against the building this select call models.
+    # PremisesScope.key against the building this match call models.
     def _scope_key(premises, sys) = PremisesScope.key(premises, sys.document, building: @building)
 
     def _linked_premises(record)
@@ -1910,7 +1919,7 @@ module BOSS
                  premises:, group_key:, messages:, measure_arguments:, blocking:, basis:, air_loop:)
     end
 
-    # Catches selector branches that would build nothing, or wave a record through silently.
+    # Catches matcher branches that would build nothing, or wave a record through silently.
     def _check_result(status, measure, messages, blocking, basis, air_loop = nil)
       raise ArgumentError, "Unknown status #{status.inspect}" unless STATUSES.include?(status)
       raise ArgumentError, "Unknown basis #{basis.inspect}" unless basis.nil? || BASES.include?(basis)

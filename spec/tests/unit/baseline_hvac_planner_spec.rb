@@ -72,10 +72,10 @@ end
 
 RSpec.describe BOSS::BaselineHvacPlanner do
   building = [{ type: 'Building', id: 'B-1' }]
-  # A selector Result double; any Result member may be overridden (air_loop included).
+  # A matcher Result double; any Result member may be overridden (air_loop included).
   defaults = { status: :match, measure: 'hvac_ptac', configuration: 'PTAC', group_key: [:delivery, 'D-1'], premises: building,
                messages: [], record_ids: [] }
-  result = ->(**members) { BOSS::HvacTopologySelector::Result.new(hvac_system_id: 'HVAC-1', **defaults, **members) }
+  result = ->(**members) { BOSS::HvacConfigurationMatcher::Result.new(hvac_system_id: 'HVAC-1', **defaults, **members) }
   # Facility F-1 / Site Site-1 / Building B-1, so B-1 is the modeled building.
   hvac_systems = REXML::XPath.first(
     REXML::Document.new('<BuildingSync><Facilities><Facility ID="F-1"><Sites><Site ID="Site-1"><Buildings><Building ID="B-1"/>' \
@@ -84,43 +84,43 @@ RSpec.describe BOSS::BaselineHvacPlanner do
   )
 
   def plan_for(results, systems, template = '90.1-2019', operation: 'create', **options)
-    selector = instance_double(BOSS::HvacTopologySelector, select: results)
-    described_class.new(selector:).plan(systems, template, operation:, **options)
+    matcher = instance_double(BOSS::HvacConfigurationMatcher, match: results)
+    described_class.new(matcher:).plan(systems, template, operation:, **options)
   end
 
   describe 'building:' do
-    def stub_selector(results)
-      instance_double(BOSS::HvacTopologySelector).tap { |selector| allow(selector).to receive(:select).and_return(results) }
+    def stub_matcher(results)
+      instance_double(BOSS::HvacConfigurationMatcher).tap { |matcher| allow(matcher).to receive(:match).and_return(results) }
     end
 
-    it 'passes the modeled building to the selector by default' do
-      selector = stub_selector([result.call])
-      plan = described_class.new(selector:).plan(hvac_systems, '90.1-2019')
+    it 'passes the modeled building to the matcher by default' do
+      matcher = stub_matcher([result.call])
+      plan = described_class.new(matcher:).plan(hvac_systems, '90.1-2019')
 
       expect(plan.status).to eq(:topology), plan.messages.join("\n")
-      expect(selector).to have_received(:select).with(hvac_systems, building: have_attributes(id: 'B-1'))
+      expect(matcher).to have_received(:match).with(hvac_systems, building: have_attributes(id: 'B-1'))
     end
 
     it 'passes an explicit ModeledBuilding through' do
-      selector = stub_selector([result.call])
+      matcher = stub_matcher([result.call])
       building_element = REXML::XPath.first(hvac_systems.document, "//*[local-name()='Building']")
       modeled = BOSS::PremisesScope::ModeledBuilding.from(building_element)
-      described_class.new(selector:).plan(hvac_systems, '90.1-2019', building: modeled)
+      described_class.new(matcher:).plan(hvac_systems, '90.1-2019', building: modeled)
 
-      expect(selector).to have_received(:select).with(hvac_systems, building: equal(modeled))
+      expect(matcher).to have_received(:match).with(hvac_systems, building: equal(modeled))
     end
 
     it 'converts a Building element, as boss.rb passes BuildingSyncReader#building_xml' do
-      selector = stub_selector([result.call])
+      matcher = stub_matcher([result.call])
       building_element = REXML::XPath.first(hvac_systems.document, "//*[local-name()='Building']")
-      described_class.new(selector:).plan(hvac_systems, '90.1-2019', building: building_element)
+      described_class.new(matcher:).plan(hvac_systems, '90.1-2019', building: building_element)
 
-      expect(selector).to have_received(:select)
+      expect(matcher).to have_received(:match)
         .with(hvac_systems, building: an_instance_of(BOSS::PremisesScope::ModeledBuilding).and(have_attributes(id: 'B-1')))
     end
 
     it 'rejects anything else' do
-      expect { described_class.new(selector: stub_selector([result.call])).plan(hvac_systems, '90.1-2019', building: 'B-1') }
+      expect { described_class.new(matcher: stub_matcher([result.call])).plan(hvac_systems, '90.1-2019', building: 'B-1') }
         .to raise_error(ArgumentError, /building: expects a PremisesScope::ModeledBuilding, a Building REXML::Element or nil, got String/)
     end
   end
@@ -206,12 +206,12 @@ RSpec.describe BOSS::BaselineHvacPlanner do
     end
 
     # The gate is Result#air_loop. Before it, ventilation was allowed only beside hvac_ptac, hvac_pthp,
-    # hvac_four_pipe_fan_coil and hvac_vrf. Every selector match row and pair half keeps that answer,
+    # hvac_four_pipe_fan_coil and hvac_vrf. Every matcher match row and pair half keeps that answer,
     # apart from the heating_with_terminal_cooling sources that build no air loop.
     it 'allows ventilation beside every match without an air loop: the old zone-equipment list plus the terminal-cooling sources' do
       before = ['hvac_ptac', 'hvac_pthp', 'hvac_four_pipe_fan_coil', 'hvac_vrf']
-      rows = BOSS::HvacTopologySelector::DELIVERY_RULES.select { |rule| rule[:status] == :match }
-      halves = BOSS::HvacTopologySelector::TERMINAL_COOLING_HALVES.except(:cooling)
+      rows = BOSS::HvacConfigurationMatcher::DELIVERY_RULES.select { |rule| rule[:status] == :match }
+      halves = BOSS::HvacConfigurationMatcher::TERMINAL_COOLING_HALVES.except(:cooling)
       candidates = rows.map { |rule| [rule[:configuration], rule[:measure], rule[:air_loop]] } +
                    halves.map { |name, half| [name, terminal, half[:air_loop]] }
       allowed = candidates.to_h do |configuration, measure, layout|
@@ -699,12 +699,12 @@ RSpec.describe BOSS::BaselineHvacPlanner do
         rec = recovery.call
         rec.basis = :policy
         rec.messages = ['ComStock recovery.']
-        selector = instance_double(BOSS::HvacTopologySelector, select: [host_result, rec])
-        binder = instance_double(BOSS::HvacTargetBinder)
-        allow(binder).to receive(:bind) do |r, **|
-          BOSS::HvacTargetBinder::Binding.new(status: :bound, step: { measure_dir_name: r.measure, arguments: {} }, messages: [])
+        matcher = instance_double(BOSS::HvacConfigurationMatcher, match: [host_result, rec])
+        step_builder = instance_double(BOSS::HvacStepBuilder)
+        allow(step_builder).to receive(:build) do |r, **|
+          BOSS::HvacStepBuilder::Binding.new(status: :bound, step: { measure_dir_name: r.measure, arguments: {} }, messages: [])
         end
-        plan = described_class.new(selector:, binder:, building_type:).plan(hvac_systems, '90.1-2019')
+        plan = described_class.new(matcher:, step_builder:, building_type:).plan(hvac_systems, '90.1-2019')
 
         expect(plan.status).to eq(:topology), plan.messages.join("\n")
         text = plan.note_entries.map { |n| n[:text] }.join
@@ -809,8 +809,8 @@ RSpec.describe BOSS::BaselineHvacPlanner do
     it 'lists every building type with kitchen or dining zones, apart from the restaurants ComStock excludes' do
       types = JSON.parse(File.read(BUILDING_TYPES_BY_OCCUPANCY_CLASSIFICATION_PATH)).values.flatten
                   .map { |entry| entry.dig('standards_building_type', ASHRAE90_1) }.compact.uniq
-      excluded = BOSS::HvacTopologySelector::COMSTOCK_RECOVERY_EXCLUDED_BUILDING_TYPES
-      BOSS::HvacTargetBinder::STANDARDS_TEMPLATES.each do |template|
+      excluded = BOSS::HvacConfigurationMatcher::COMSTOCK_RECOVERY_EXCLUDED_BUILDING_TYPES
+      BOSS::HvacStepBuilder::STANDARDS_TEMPLATES.each do |template|
         found = types.select do |type|
           space_types = OpenstudioStandards::CreateTypical.get_space_types_from_building_type(type, template:, whole_building: true)
           (space_types || {}).keys.any? { |name| name =~ /kitchen|dining/i }
@@ -843,7 +843,7 @@ RSpec.describe BOSS::BaselineHvacPlanner do
     it 'folds the ASHRAE L2 economizer delivery with a policy note and infers recovery integration' do
       path = File.expand_path('../../files/v2.7.0/Example_ASHRAE_L2_Report.xml', __dir__)
       doc = REXML::Document.new(File.read(path), ignore_whitespace_nodes: :all)
-      results = BOSS::HvacTopologySelector.new.select(BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).get_hvac_systems_xml)
+      results = BOSS::HvacConfigurationMatcher.new.match(BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).get_hvac_systems_xml)
 
       fold = results.select { |r| r.record_ids.first == 'Delivery-45022140' }
       expect(fold.length).to eq(1)
@@ -1022,5 +1022,46 @@ RSpec.describe BOSS::BaselineHvacPlanner do
                                     exclude_system_ids: described_class.proposed_system_ids(systems))
     expect(plan.status).to eq(:topology), plan.messages.join("\n")
     expect(plan.steps.first[:arguments]).to include(topology_measure: 'hvac_packaged_rooftop_heat_pump', operation: 'create')
+  end
+
+  describe 'planning log' do
+    let(:log) { StringIO.new }
+
+    before do
+      logger = Logger.new(log)
+      logger.formatter = proc { |severity, _time, _progname, message| "#{severity[0]} #{message}\n" }
+      allow(BOSS).to receive(:BOSS_logger).and_return(logger)
+    end
+
+    def lines = log.string.lines.map(&:chomp)
+
+    it 'names the measure that proposes each excluded system, and include_system_ids' do
+      path = File.expand_path('../../files/v2.7.0/example-smalloffice-level2.xml', __dir__)
+      doc = REXML::Document.new(File.read(path), ignore_whitespace_nodes: :all)
+      systems = REXML::XPath.first(doc, "//*[local-name()='HVACSystems']")
+      prefix = systems.prefix.empty? ? '' : "#{systems.prefix}:"
+      existing = described_class._system_ids(systems)
+      systems.add_element("#{prefix}HVACSystem", 'ID' => 'Proposed-HVAC')
+      measure = systems.parent.parent.add_element("#{prefix}Measures").add_element("#{prefix}Measure", 'ID' => 'M-1')
+      ["#{prefix}TypeOfMeasure", "#{prefix}ModificationRetrocommissions", "#{prefix}ModificationRetrocommissioning"]
+        .reduce(measure) { |parent, name| parent.add_element(name) }
+        .add_element("#{prefix}ModifiedSystem", 'IDref' => 'Proposed-HVAC')
+
+      described_class.new.plan(systems, 'DOE Ref 1980-2004', include_system_ids: existing,
+                                                             exclude_system_ids: described_class.proposed_system_ids(systems))
+
+      expect(lines).to include("I |\t- excluding proposed systems...",
+                               "I |\t  excluded Proposed-HVAC (ModifiedSystem in M-1; not in include_system_ids)")
+    end
+
+    it 'ends the block with the error when a stage raises' do
+      step_builder = instance_double(BOSS::HvacStepBuilder)
+      allow(step_builder).to receive(:build).and_raise(ArgumentError, 'unsupported operation')
+      planner = described_class.new(matcher: instance_double(BOSS::HvacConfigurationMatcher, match: [result.call]), step_builder:)
+
+      expect { planner.plan(hvac_systems, '90.1-2019') }.to raise_error(ArgumentError, 'unsupported operation')
+      expect(lines).to include("I |\t- building steps...", "E |\t  planning failed: ArgumentError: unsupported operation")
+      expect(lines.last(2)).to match [a_string_including(' planning failed. '), 'I ']
+    end
   end
 end

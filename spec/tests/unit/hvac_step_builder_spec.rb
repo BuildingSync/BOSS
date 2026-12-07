@@ -9,23 +9,23 @@
 require 'json'
 require 'BOSS/constants'
 require 'BOSS/external_measure_repo_manager'
-require 'BOSS/hvac_topology_selector'
-require 'BOSS/hvac_target_binder'
+require 'BOSS/hvac_configuration_matcher'
+require 'BOSS/hvac_step_builder'
 
-RSpec.describe BOSS::HvacTargetBinder do
+RSpec.describe BOSS::HvacStepBuilder do
   def match_result(premises, measure: 'hvac_ptac')
-    BOSS::HvacTopologySelector::Result.new(
+    BOSS::HvacConfigurationMatcher::Result.new(
       status: :match, configuration: 'Packaged Terminal Air Conditioner', measure: measure,
       hvac_system_id: 'HVAC-1', record_ids: ['D-1'], premises: premises, group_key: [:delivery, 'D-1'], messages: []
     )
   end
 
-  let(:binder) { described_class.new }
+  let(:step_builder) { described_class.new }
 
   ['Building', 'Site', 'Facility'].each do |type|
     it "binds #{type} premises to all model zones through the runtime binding measure" do
-      binding = binder.bind(match_result([{ type: type, id: "#{type}-1" }]),
-                            operation: 'replace', standards_template: '90.1-2016')
+      binding = step_builder.build(match_result([{ type: type, id: "#{type}-1" }]),
+                                   operation: 'replace', standards_template: '90.1-2016')
       expect(binding.status).to eq(:bound)
       expect(binding.step).to eq(
         measure_dir_name: 'apply_hvac_topology_to_zone_scope',
@@ -37,7 +37,7 @@ RSpec.describe BOSS::HvacTargetBinder do
 
   it 'returns missing input for zone or space premises instead of guessing names' do
     premises = [{ type: 'Building', id: 'B-1' }, { type: 'ThermalZone', id: 'TZ-1' }]
-    binding = binder.bind(match_result(premises), operation: 'create', standards_template: '90.1-2019')
+    binding = step_builder.build(match_result(premises), operation: 'create', standards_template: '90.1-2019')
     expect(binding.status).to eq(:missing_input)
     expect(binding.step).to be_nil
     expect(binding.messages.first).to include('ThermalZone TZ-1')
@@ -45,8 +45,8 @@ RSpec.describe BOSS::HvacTargetBinder do
 
   it 'binds any premises to explicit zone names as a JSON array' do
     premises = [{ type: 'ThermalZone', id: 'TZ-1' }]
-    binding = binder.bind(match_result(premises), operation: 'replace', standards_template: '90.1-2019',
-                                                  zone_names: ['Office, East', 'Core', 'Core'])
+    binding = step_builder.build(match_result(premises), operation: 'replace', standards_template: '90.1-2019',
+                                                         zone_names: ['Office, East', 'Core', 'Core'])
     expect(binding.status).to eq(:bound)
     expect(binding.step[:arguments]).to eq(
       topology_measure: 'hvac_ptac', operation: 'replace', zone_scope: 'explicit_zone_names',
@@ -57,36 +57,36 @@ RSpec.describe BOSS::HvacTargetBinder do
   it 'rejects empty or blank explicit zone names' do
     result = match_result([{ type: 'Building', id: 'B-1' }])
     [[], [''], [nil]].each do |names|
-      expect { binder.bind(result, operation: 'create', standards_template: '90.1-2019', zone_names: names) }
+      expect { step_builder.build(result, operation: 'create', standards_template: '90.1-2019', zone_names: names) }
         .to raise_error(ArgumentError, /zone_names/)
     end
   end
 
-  it 'forwards selector measure arguments as topology_arguments_json' do
+  it 'forwards matcher measure arguments as topology_arguments_json' do
     result = match_result([{ type: 'Building', id: 'B-1' }], measure: 'hvac_packaged_rooftop_heat_pump')
     result.measure_arguments = { 'supplemental_heating_fuel' => 'NaturalGas' }
-    binding = binder.bind(result, operation: 'create', standards_template: '90.1-2019')
+    binding = step_builder.build(result, operation: 'create', standards_template: '90.1-2019')
     expect(binding.step[:arguments][:topology_arguments_json]).to eq('{"supplemental_heating_fuel":"NaturalGas"}')
   end
 
   it 'returns missing input when no premises are linked' do
-    binding = binder.bind(match_result([]), operation: 'create', standards_template: '90.1-2019')
+    binding = step_builder.build(match_result([]), operation: 'create', standards_template: '90.1-2019')
     expect(binding.status).to eq(:missing_input)
   end
 
-  it 'passes non-match selector results through unchanged' do
+  it 'passes non-match matcher results through unchanged' do
     result = match_result([{ type: 'Building', id: 'B-1' }]).dup
     result.status = :mapping_gap
     result.messages = ['gap']
-    binding = binder.bind(result, operation: 'create', standards_template: '90.1-2019')
+    binding = step_builder.build(result, operation: 'create', standards_template: '90.1-2019')
     expect(binding).to have_attributes(status: :mapping_gap, step: nil, messages: ['gap'])
   end
 
   it 'rejects templates and operations the topology measures do not support' do
     result = match_result([{ type: 'Building', id: 'B-1' }])
-    expect { binder.bind(result, operation: 'create', standards_template: 'DEER 2017') }
+    expect { step_builder.build(result, operation: 'create', standards_template: 'DEER 2017') }
       .to raise_error(ArgumentError, /standards_template/)
-    expect { binder.bind(result, operation: 'delete', standards_template: '90.1-2019') }
+    expect { step_builder.build(result, operation: 'delete', standards_template: '90.1-2019') }
       .to raise_error(ArgumentError, /operation/)
   end
 
@@ -97,15 +97,15 @@ RSpec.describe BOSS::HvacTargetBinder do
 
     [nil, ['Core']].each do |zone_names|
       it "returns not_mappable for replace #{zone_names ? 'with' : 'without'} explicit zone names" do
-        binding = binder.bind(match_result(building, measure: 'hvac_heating_with_terminal_cooling'),
-                              operation: 'replace', standards_template: '90.1-2019', zone_names:)
+        binding = step_builder.build(match_result(building, measure: 'hvac_heating_with_terminal_cooling'),
+                                     operation: 'replace', standards_template: '90.1-2019', zone_names:)
         expect(binding).to have_attributes(status: :not_mappable, step: nil, messages: [message])
       end
     end
 
     it 'still binds create' do
-      binding = binder.bind(match_result(building, measure: 'hvac_heating_with_terminal_cooling'),
-                            operation: 'create', standards_template: '90.1-2019')
+      binding = step_builder.build(match_result(building, measure: 'hvac_heating_with_terminal_cooling'),
+                                   operation: 'create', standards_template: '90.1-2019')
       expect(binding.status).to eq(:bound)
       expect(binding.step[:arguments]).to include(topology_measure: 'hvac_heating_with_terminal_cooling', operation: 'create')
     end
