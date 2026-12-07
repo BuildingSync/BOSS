@@ -177,5 +177,53 @@ module BOSS
 
       REXML::XPath.first(document, "//*[local-name()='Building'][.//*[@ID='#{premise[:id]}']]")&.attributes&.[]('ID')
     end
+
+    # One sentence per premise that names something other than the modeled building: a Building, Site
+    # or Facility that is not the modeled building as a whole (ModeledBuilding#covers?), or a Section,
+    # Space or ThermalZone of another building. Parts of the modeled building and Section, Space or
+    # ThermalZone IDs that are not in the file get no sentence; the binder reports those.
+    # @param label [String] names the system, such as "PTAC (HVACSystem HVACSystem-1)"
+    # @param premises [Array<Hash>] premises, as the selector reads them
+    # @param building [ModeledBuilding, nil] the modeled building; nil means none
+    # @return [Array<String>] without repeats
+    def self.identity_problems(label, premises, document, building: modeled_building(document))
+      premises.filter_map { |premise| identity_problem(label, premise, document, building) }.uniq
+    end
+
+    # @return [String, nil] identity_problems' sentence for one premise
+    def self.identity_problem(label, premise, document, building)
+      type = premise[:type]
+      id = premise[:id]
+      links = "#{label} links #{type} #{id}"
+      whole = WHOLE_BUILDING_TYPES.include?(type)
+      if building.nil?
+        return whole ? "#{links}, but the file has no Building that BOSS can model (#{MODELED_BUILDING_TEXT} must exist and have an ID)." : nil
+      end
+      return nil if building.covers?(premise)
+
+      only = "BOSS models only Building #{building.id} (#{MODELED_BUILDING_TEXT})"
+      if whole
+        return "#{links}, but the file has no #{type} with that ID; #{only}." if !element_with_id?(type, id, document)
+        return "#{links}, but #{only}." if type == 'Building'
+
+        own_id, building_ids = type == 'Site' ? [building.site_id, building.site_building_ids] : [building.facility_id, building.facility_building_ids]
+        if !own_id.nil? && id == own_id
+          ids = building_ids.map { |building_id| building_id || 'a Building without an ID' }
+          return "#{links}, which holds #{ids.length} buildings (#{ids.join(', ')}); #{only}."
+        end
+        return "#{links}, but #{only}, which is in #{own_id.nil? ? "another #{type}" : "#{type} #{own_id}"}."
+      end
+      return nil if !['Section', 'Space', 'ThermalZone'].include?(type)
+
+      other = building_id(premise, document)
+      other.nil? || other == building.id ? nil : "#{links}, which is in Building #{other}; #{only}."
+    end
+    private_class_method :identity_problem
+
+    # Whether the document has a type element (by local name) with this ID.
+    def self.element_with_id?(type, id, document)
+      !REXML::XPath.first(document, "//*[local-name()='#{type}'][@ID='#{id}']").nil?
+    end
+    private_class_method :element_with_id?
   end
 end

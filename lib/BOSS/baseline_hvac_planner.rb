@@ -109,7 +109,12 @@ module BOSS
       groups = results.group_by { |result| [result.measure, result.measure_arguments || {}] }.values
                       .map { |members| merge(members, hvac_systems, building) }
       ventilation, conditioning = groups.partition { |result| VENTILATION_MEASURES.include?(result.measure) }
-      problems = []
+      recovery_scope = recovery.empty? ? nil : merge(recovery, hvac_systems, building)
+      # Whole-building premises must be the modeled building. Each match is checked on its own premises,
+      # so the message names the HVACSystem to fix; merged groups hold the same offending premises.
+      problems = matches.flat_map do |r|
+        PremisesScope.identity_problems(member_label(r), r.premises || [], hvac_systems.document, building:)
+      end.uniq
       if conditioning.empty?
         only_notes = ventilation.empty? && recovery.empty?
         problems << "Expected one conditioning configuration, found 0#{'; the HVAC records carry only notes' if only_notes}."
@@ -121,7 +126,7 @@ module BOSS
       if !ventilation.empty? && conditioning.length == 1 && !conditioning.first.air_loop.nil?
         problems << ventilation_problem(ventilation.first, conditioning.first)
       end
-      problems += recovery_problems(recovery, results, conditioning, ventilation, hvac_systems, building) if !recovery.empty?
+      problems += recovery_problems(recovery_scope, recovery, results, conditioning, ventilation, building) if !recovery.empty?
       return fallback(problems, notes) if !problems.empty?
 
       bindings = conditioning.map { |result| [result, @binder.bind(result, operation:, standards_template:)] } +
@@ -181,8 +186,9 @@ module BOSS
     end
 
     # ComStock recovery is model-wide, so it must cover every delivery whose outdoor air the one
-    # conditioning configuration's air loops carry (Result#air_loop), with the same whole-building scope.
-    def recovery_problems(recovery, results, conditioning, ventilation, hvac_systems, building)
+    # conditioning configuration's air loops carry (Result#air_loop), and both must serve the modeled
+    # Building. recovery_scope is the recovery results merged (merge).
+    def recovery_problems(recovery_scope, recovery, results, conditioning, ventilation, building)
       host = conditioning.first
       return [] if conditioning.length != 1
 
@@ -194,8 +200,8 @@ module BOSS
       if host.air_loop.nil?
         problems << "Recovery ventilation is not supported with #{host.configuration}: it builds no air loop with outdoor air."
       end
-      scope = merge(recovery, hvac_systems, building).premises
-      if scope != host.premises || scope.length != 1 || scope.first[:type] != 'Building'
+      whole = building && [building.premise]
+      if whole.nil? || recovery_scope.premises != whole || host.premises != whole
         problems << 'Recovery ventilation and conditioning must both serve the whole building.'
       end
       covered = recovery.flat_map { |r| r.record_ids.drop(1).map { |id| [r.hvac_system_id, id] } }
@@ -241,5 +247,7 @@ module BOSS
       label = result.configuration || result.hvac_system_id || 'HVACSystem'
       "#{label} (#{status}): #{messages.join(' ')}"
     end
+
+    def member_label(result) = "#{result.configuration || 'HVACSystem'} (HVACSystem #{result.hvac_system_id})"
   end
 end

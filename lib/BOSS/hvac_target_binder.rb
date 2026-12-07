@@ -16,6 +16,8 @@ module BOSS
   # have no BuildingSync IDs. Whole-building premises resolve to every model zone at run time
   # through buildingsync-measures-gem apply_hvac_topology_to_zone_scope. Other premises bind only
   # when the caller passes the exact model zone names; otherwise they return :missing_input.
+  # The planner has already checked that whole-building premises are the modeled building
+  # (PremisesScope.identity_problems); bind checks their type only.
   class HvacTargetBinder
     BINDING_MEASURE = 'apply_hvac_topology_to_zone_scope'
     WHOLE_BUILDING_PREMISES = ['Building', 'Site', 'Facility'].freeze

@@ -287,6 +287,79 @@ RSpec.describe BOSS::PremisesScope do
     end
   end
 
+  describe '.identity_problems' do
+    only = 'BOSS models only Building B-1 (the first Building in the first Site of the first Facility)'
+
+    def problems(premises, doc = document, **options) = described_class.identity_problems('PTAC', premises, doc, **options)
+
+    it 'says when the file has no Building that BOSS can model' do
+      expect(problems([building], document, building: nil)).to eq [
+        'PTAC links Building B-1, but the file has no Building that BOSS can model ' \
+        '(the first Building in the first Site of the first Facility must exist and have an ID).'
+      ]
+    end
+
+    it 'names a Building, Site or Facility ID that is not in the file' do
+      expect(problems([premise('Building', 'B-2'), premise('Site', 'Site-nope'), premise('Facility', 'F-nope')])).to eq [
+        "PTAC links Building B-2, but the file has no Building with that ID; #{only}.",
+        "PTAC links Site Site-nope, but the file has no Site with that ID; #{only}.",
+        "PTAC links Facility F-nope, but the file has no Facility with that ID; #{only}."
+      ]
+    end
+
+    it "names a Site link to a Building's ID as a Site that is not in the file" do
+      expect(problems([premise('Site', 'B-2')], document(second_building: :site))).to eq [
+        "PTAC links Site B-2, but the file has no Site with that ID; #{only}."
+      ]
+    end
+
+    it 'names another Building' do
+      expect(problems([premise('Building', 'B-2')], document(second_building: :site))).to eq [
+        "PTAC links Building B-2, but #{only}."
+      ]
+    end
+
+    it 'lists the buildings of its own Site or Facility when it holds more than one' do
+      expect(problems([premise('Site', 'Site-1')], document(second_building: :site))).to eq [
+        "PTAC links Site Site-1, which holds 2 buildings (B-1, B-2); #{only}."
+      ]
+      expect(problems([premise('Facility', 'F-1')], document(second_building: :other_site))).to eq [
+        "PTAC links Facility F-1, which holds 2 buildings (B-1, B-2); #{only}."
+      ]
+      expect(problems([premise('Site', 'Site-1')], document(idless_building: true))).to eq [
+        "PTAC links Site Site-1, which holds 2 buildings (B-1, a Building without an ID); #{only}."
+      ]
+    end
+
+    it 'names the Site or Facility of the modeled building when another one is linked' do
+      expect(problems([premise('Site', 'Site-2')], document(second_building: :other_site))).to eq [
+        "PTAC links Site Site-2, but #{only}, which is in Site Site-1."
+      ]
+      expect(problems([premise('Facility', 'F-2')], document(second_building: :other_facility))).to eq [
+        "PTAC links Facility F-2, but #{only}, which is in Facility F-1."
+      ]
+      expect(problems([premise('Site', 'Site-2')], document(second_building: :other_site, site_id: nil))).to eq [
+        "PTAC links Site Site-2, but #{only}, which is in another Site."
+      ]
+    end
+
+    it 'names the building of a Section, Space or ThermalZone in another building' do
+      expect(problems([premise('Section', 'S-X')], document(second_building: :site, b2_sections: true))).to eq [
+        "PTAC links Section S-X, which is in Building B-2; #{only}."
+      ]
+    end
+
+    it 'is empty for the modeled building, its one-building Site, and a Section that is not in the file' do
+      expect([[building], [premise('Site', 'Site-1')], [sa], [premise('Section', 'S-nope')]].map { |premises| problems(premises) })
+        .to eq [[], [], [], []]
+    end
+
+    it 'says each problem once' do
+      b2 = premise('Building', 'B-2')
+      expect(problems([b2, b2], document(second_building: :site))).to eq ["PTAC links Building B-2, but #{only}."]
+    end
+  end
+
   it "recognizes a 'Whole building' Section" do
     doc = document(whole: true)
     expect([sw, sa, building].map { |p| described_class.whole_building_section?(p, doc) }).to eq [true, false, false]
