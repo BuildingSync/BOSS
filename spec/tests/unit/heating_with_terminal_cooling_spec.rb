@@ -21,6 +21,12 @@ module TerminalCoolingFixture
 
   def element(systems, id) = REXML::XPath.first(systems, ".//*[@ID='#{id}']")
 
+  # The fixture pair's match text. Its furnace HeatingSource is guarded to Quantity 1, so only the
+  # PTAC CoolingSource's recorded Quantity 4 is reported.
+  FURNACE_PAIR_TEXT = 'Generated: one constant-volume gas furnace air loop serving every zone in scope and supplying their ' \
+                      'outdoor air, and one cooling-only PTAC without outdoor air per zone in scope, including any zone ' \
+                      'without a thermostat. Not transferred: CoolingSource-44989500 Quantity 4.'
+
   # Builds the absent-reference form #37 paired from the fixture's explicit form: drops the heating
   # delivery's CoolingSourceID (heating:) and/or the PTAC delivery's HeatingSourceID (cooling:), and
   # the NoCooling / NoHeating source each one referenced.
@@ -35,9 +41,90 @@ module TerminalCoolingFixture
     end
     systems
   end
+
+  def child(parent, name, text = nil, attrs = {})
+    el = parent.add_element("auc:#{name}", attrs)
+    el.text = text if text
+    el
+  end
+
+  # Replaces the furnace with a hot-water boiler plant (fuel given) or electric resistance (fuel nil).
+  # plant_fuel: and hs_fuel: set the boiler's and the HeatingSource's PrimaryFuel; nil omits it.
+  def swap_heating(systems, fuel, plant_fuel: fuel, hs_fuel: fuel)
+    source = element(systems, 'HeatingSource-44989520')
+    type = source.elements['*[local-name()="HeatingSourceType"]']
+    type.elements.delete_all('*')
+    medium = source.elements['*[local-name()="HeatingMedium"]']
+    if fuel
+      child(type, 'SourceHeatingPlantID', nil, 'IDref' => 'HeatingPlant-1')
+      medium.text = 'Hot water'
+      source_fuel = source.elements['*[local-name()="PrimaryFuel"]']
+      hs_fuel ? source_fuel.text = hs_fuel : source.delete_element(source_fuel)
+      sys = element(systems, 'HVACSystemType-44989360')
+      plant = child(child(child(REXML::Element.new('auc:Plants'), 'HeatingPlants'), 'HeatingPlant', nil, 'ID' => 'HeatingPlant-1'), 'Boiler')
+      child(plant, 'BoilerType', 'Hot water')
+      child(plant.parent, 'PrimaryFuel', plant_fuel) if plant_fuel
+      sys.insert_before(sys.elements['*[local-name()="HeatingAndCoolingSystems"]'], plant.parent.parent.parent)
+    else
+      child(type, 'ElectricResistance')
+      source.elements['*[local-name()="PrimaryFuel"]'].text = 'Electricity'
+    end
+  end
+
+  def baseboard_delivery(systems)
+    type = element(systems, 'Delivery-44989380').elements['*[local-name()="DeliveryType"]']
+    type.elements.delete_all('*')
+    child(child(child(type, 'ZoneEquipment'), 'Convection'), 'ConvectionType', 'Perimeter baseboard')
+  end
+
+  # Drops the furnace delivery and heats the PTAC delivery from the swapped HeatingSource.
+  def hot_water_coil(systems)
+    element(systems, 'Delivery-44989380').parent.delete_element(element(systems, 'Delivery-44989380'))
+    element(systems, 'Delivery-44989400').elements['*[local-name()="HeatingSourceID"]'].add_attribute('IDref', 'HeatingSource-44989520')
+    links = element(systems, 'OtherHVACSystemType-44989440').elements['*[local-name()="LinkedDeliveryIDs"]']
+    links.delete_element(links.elements['*[@IDref="Delivery-44989380"]'])
+  end
+
+  # Turns the fixture's untyped ventilation record into an HRV or ERV linked to links, with an
+  # Integration (nil leaves it absent).
+  def make_recovery(systems, type, links, integration = nil)
+    other = element(systems, 'OtherHVACSystemType-44989440')
+    mv = REXML::XPath.first(other, "*[local-name()='OtherHVACType']/*[local-name()='MechanicalVentilation']")
+    mv.insert_before(mv.elements[1], REXML::Element.new('auc:VentilationType').tap { |e| e.text = type })
+    linked = other.elements["*[local-name()='LinkedDeliveryIDs']"]
+    linked.elements.delete_all('*')
+    links.each { |id| linked.add_element('auc:LinkedDeliveryID', 'IDref' => id) }
+    other.insert_before(linked, REXML::Element.new('auc:Integration').tap { |e| e.text = integration }) if integration
+    systems
+  end
+
+  # Turns the fixture's untyped ventilation record into a stand-alone ventilation system of type on
+  # its own single-duct CAV delivery D-V, which references NoHeating and NoCooling sources: its own
+  # (HS-V, CS-V) or, with shared: true, the pair's explicit-form ones.
+  def add_ventilation(systems, type, shared: false)
+    hc = element(systems, 'HVACSystemType-44989360').elements['*[local-name()="HeatingAndCoolingSystems"]']
+    heating, cooling = shared ? ['HeatingSource-NoHeating', 'CoolingSource-NoCooling'] : ['HS-V', 'CS-V']
+    unless shared
+      child(child(child(hc.elements['*[local-name()="HeatingSources"]'], 'HeatingSource', nil, 'ID' => heating), 'HeatingSourceType'), 'NoHeating')
+      child(child(child(hc.elements['*[local-name()="CoolingSources"]'], 'CoolingSource', nil, 'ID' => cooling), 'CoolingSourceType'), 'NoCooling')
+    end
+    delivery = child(hc.elements['*[local-name()="Deliveries"]'], 'Delivery', nil, 'ID' => 'D-V')
+    air = child(child(delivery, 'DeliveryType'), 'CentralAirDistribution')
+    [['AirDeliveryType', 'Central fan'], ['TerminalUnit', 'CAV terminal box no reheat'], ['ReheatSource', 'None']].each do |name, text|
+      child(air, name, text)
+    end
+    child(delivery, 'HeatingSourceID', nil, 'IDref' => heating)
+    child(delivery, 'CoolingSourceID', nil, 'IDref' => cooling)
+    other = element(systems, 'OtherHVACSystemType-44989440')
+    other.elements.delete_all('*')
+    child(child(child(other, 'OtherHVACType'), 'MechanicalVentilation'), 'VentilationType', type)
+    child(other, 'Integration', 'Stand-alone')
+    child(child(other, 'LinkedDeliveryIDs'), 'LinkedDeliveryID', nil, 'IDref' => 'D-V')
+    systems
+  end
 end
 
-RSpec.describe 'Central furnace with cooling-only PTAC' do
+RSpec.describe 'Heating with terminal cooling' do
   include TerminalCoolingFixture
 
   files_dir = File.expand_path('../../files/v2.7.0', __dir__)
@@ -55,7 +142,7 @@ RSpec.describe 'Central furnace with cooling-only PTAC' do
     expect(result.measure_arguments).to eq('heating_source' => 'central_gas_furnace')
     expect(result.record_ids).to include('Delivery-44989380', 'Delivery-44989400', 'HeatingSource-44989520',
                                          'CoolingSource-44989500')
-    expect(result.messages.join(' ')).to include('CoolingSource-44989500 quantity 4')
+    expect(result.messages).to eq [TerminalCoolingFixture::FURNACE_PAIR_TEXT]
     expect(note).to have_attributes(status: :missing_input, blocking: false, basis: :doc,
                                     record_ids: ['OtherHVACSystemType-44989440', 'Delivery-44989380', 'Delivery-44989400'])
   end
@@ -85,41 +172,6 @@ RSpec.describe 'Central furnace with cooling-only PTAC' do
   end
 
   describe 'baseboard and hot-water coil variants' do
-    def child(parent, name, text = nil, attrs = {})
-      el = parent.add_element("auc:#{name}", attrs)
-      el.text = text if text
-      el
-    end
-
-    # Replaces the furnace with a hot-water boiler plant (fuel given) or electric resistance (fuel nil).
-    # plant_fuel: and hs_fuel: set the boiler's and the HeatingSource's PrimaryFuel; nil omits it.
-    def swap_heating(systems, fuel, plant_fuel: fuel, hs_fuel: fuel)
-      source = element(systems, 'HeatingSource-44989520')
-      type = source.elements['*[local-name()="HeatingSourceType"]']
-      type.elements.delete_all('*')
-      medium = source.elements['*[local-name()="HeatingMedium"]']
-      if fuel
-        child(type, 'SourceHeatingPlantID', nil, 'IDref' => 'HeatingPlant-1')
-        medium.text = 'Hot water'
-        source_fuel = source.elements['*[local-name()="PrimaryFuel"]']
-        hs_fuel ? source_fuel.text = hs_fuel : source.delete_element(source_fuel)
-        sys = element(systems, 'HVACSystemType-44989360')
-        plant = child(child(child(REXML::Element.new('auc:Plants'), 'HeatingPlants'), 'HeatingPlant', nil, 'ID' => 'HeatingPlant-1'), 'Boiler')
-        child(plant, 'BoilerType', 'Hot water')
-        child(plant.parent, 'PrimaryFuel', plant_fuel) if plant_fuel
-        sys.insert_before(sys.elements['*[local-name()="HeatingAndCoolingSystems"]'], plant.parent.parent.parent)
-      else
-        child(type, 'ElectricResistance')
-        source.elements['*[local-name()="PrimaryFuel"]'].text = 'Electricity'
-      end
-    end
-
-    def baseboard_delivery(systems)
-      type = element(systems, 'Delivery-44989380').elements['*[local-name()="DeliveryType"]']
-      type.elements.delete_all('*')
-      child(child(child(type, 'ZoneEquipment'), 'Convection'), 'ConvectionType', 'Perimeter baseboard')
-    end
-
     it 'maps hot water baseboard with cooling-only PTAC' do
       systems = hvac_systems(l200_path)
       swap_heating(systems, 'Fuel oil no 2')
@@ -128,6 +180,10 @@ RSpec.describe 'Central furnace with cooling-only PTAC' do
       expect([result.status, result.configuration]).to eq [:match, 'Hot water baseboard with cooling-only PTAC']
       expect(result.measure_arguments).to eq('heating_source' => 'hot_water_baseboard', 'boiler_fuel' => 'FuelOilNo2')
       expect(result.record_ids).to include('HeatingPlant-1')
+      expect(result.messages).to eq ['Generated: one hot-water baseboard and one cooling-only PTAC per zone in scope, including any ' \
+                                     'zone without a thermostat, the baseboards on a new FuelOilNo2 boiler loop, the PTACs supplying ' \
+                                     'outdoor air unless a DOAS or ventilation-only system is also planned. ' \
+                                     'Not transferred: CoolingSource-44989500 Quantity 4.']
     end
 
     it 'maps electric baseboard with cooling-only PTAC' do
@@ -137,6 +193,33 @@ RSpec.describe 'Central furnace with cooling-only PTAC' do
       result = select(systems).first
       expect([result.status, result.configuration]).to eq [:match, 'Electric baseboard with cooling-only PTAC']
       expect(result.measure_arguments).to eq('heating_source' => 'electric_baseboard')
+      expect(result.messages).to eq ['Generated: one electric baseboard and one cooling-only PTAC per zone in scope, including any ' \
+                                     'zone without a thermostat, the PTACs supplying outdoor air unless a DOAS or ventilation-only ' \
+                                     'system is also planned. Not transferred: CoolingSource-44989500 Quantity 4.']
+    end
+
+    # [HeatingSource Quantity, CoolingSource Quantity] (nil drops it) => the Not transferred suffix.
+    {
+      'a baseboard Quantity other than 1 beside the PTAC one' => [['3', '4'], ' Not transferred: HeatingSource-44989520 Quantity 3, ' \
+                                                                              'CoolingSource-44989500 Quantity 4.'],
+      'a non-integer PTAC Quantity' => [['1', '2.5'], ' Not transferred: CoolingSource-44989500 Quantity 2.5.'],
+      'Quantity 1 on both sources' => [['1', '1'], ''],
+      'no recorded Quantity, which is not read as 1' => [[nil, nil], '']
+    }.each do |label, ((hs_quantity, cs_quantity), suffix)|
+      it "reports recorded source quantities the baseboard pair does not use: #{label}" do
+        systems = hvac_systems(l200_path)
+        swap_heating(systems, nil)
+        baseboard_delivery(systems)
+        { 'HeatingSource-44989520' => hs_quantity, 'CoolingSource-44989500' => cs_quantity }.each do |id, quantity|
+          source = element(systems, id)
+          quantity ? source.elements['*[local-name()="Quantity"]'].text = quantity : source.delete_element('*[local-name()="Quantity"]')
+        end
+        result = select(systems).first
+        expect([result.status, result.blocking, result.basis]).to eq [:match, nil, nil]
+        expect(result.messages).to eq ['Generated: one electric baseboard and one cooling-only PTAC per zone in scope, including any ' \
+                                       'zone without a thermostat, the PTACs supplying outdoor air unless a DOAS or ventilation-only ' \
+                                       "system is also planned.#{suffix}"]
+      end
     end
 
     # Adds a second mechanism to the baseboard delivery's ZoneEquipment.
@@ -205,14 +288,6 @@ RSpec.describe 'Central furnace with cooling-only PTAC' do
       end
     end
 
-    # Drops the furnace delivery and heats the PTAC delivery from the swapped HeatingSource.
-    def hot_water_coil(systems)
-      element(systems, 'Delivery-44989380').parent.delete_element(element(systems, 'Delivery-44989380'))
-      element(systems, 'Delivery-44989400').elements['*[local-name()="HeatingSourceID"]'].add_attribute('IDref', 'HeatingSource-44989520')
-      links = element(systems, 'OtherHVACSystemType-44989440').elements['*[local-name()="LinkedDeliveryIDs"]']
-      links.delete_element(links.elements['*[@IDref="Delivery-44989380"]'])
-    end
-
     it 'maps a PTAC with a hot water coil' do
       systems = hvac_systems(l200_path)
       swap_heating(systems, 'Natural gas')
@@ -220,6 +295,7 @@ RSpec.describe 'Central furnace with cooling-only PTAC' do
       results = select(systems).select { |r| r.status == :match }
       expect(results.map(&:configuration)).to eq ['PTAC with hot water coil']
       expect(results.first.measure_arguments).to eq('heating_source' => 'hot_water_ptac_coil', 'boiler_fuel' => 'NaturalGas')
+      expect(results.first.messages).to eq []
     end
 
     it 'maps a PTAC with a hot water coil as a plain match when approximations are not allowed' do
@@ -308,12 +384,216 @@ RSpec.describe 'Central furnace with cooling-only PTAC' do
       end
     end
 
-    it 'raises in strict mode for the original XML' do
+    it 'raises with require_l200 for the original XML' do
       Dir.mktmpdir do |dir|
         expect { BOSS::Boss.write_baseline_osw(original_path, dir, nil, ASHRAE90_1, require_l200: true) }
           .to raise_error(RuntimeError, /L200 HVAC topology required/)
         expect(Dir.children(dir)).to be_empty
       end
+    end
+  end
+end
+
+RSpec.describe 'Heating with terminal cooling: exhaust air recovery' do
+  include TerminalCoolingFixture
+
+  l200_path = File.expand_path('../../files/v2.7.0/l200_hvac/Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml', __dir__)
+
+  def select(systems) = BOSS::HvacTopologySelector.new.select(systems)
+
+  # These variants build no air loop (their PTACs ventilate themselves), so recovery has no host:
+  # the linked zone-equipment deliveries keep the blocking reasons hvac_ptac gives.
+  {
+    'Electric baseboard with cooling-only PTAC' => [->(s) { [swap_heating(s, nil), baseboard_delivery(s)] },
+                                                    ['Delivery-44989380', 'Delivery-44989400']],
+    'Hot water baseboard with cooling-only PTAC' => [->(s) { [swap_heating(s, 'Natural gas'), baseboard_delivery(s)] },
+                                                     ['Delivery-44989380', 'Delivery-44989400']],
+    'PTAC with hot water coil' => [->(s) { [swap_heating(s, 'Natural gas'), hot_water_coil(s)] }, ['Delivery-44989400']]
+  }.each do |configuration, (shape, deliveries)|
+    it "gives #{configuration} no air loop, and blocks recovery on each of its deliveries" do
+      systems = hvac_systems(l200_path)
+      instance_exec(systems, &shape)
+      expect(select(systems).find { |r| r.status == :match }).to have_attributes(configuration:, air_loop: nil)
+
+      links = deliveries.map { |id| [id] }
+      links << deliveries if deliveries.length > 1
+      links.product(['Integrated with central air distribution', nil]).each do |linked, integration|
+        systems = hvac_systems(l200_path)
+        instance_exec(systems, &shape)
+        make_recovery(systems, 'Heat recovery ventilator', linked, integration)
+        recovery = select(systems).last
+        if integration
+          expect([recovery.status, recovery.messages]).to eq [:conflicting_input, linked.map { |id| "Delivery '#{id}' must be central air distribution" }]
+        else
+          expect(recovery.status).to eq :missing_input
+          expect(recovery.messages.first).to start_with("Recovery ventilation has no Integration, and it can't be inferred: " \
+                                                        "#{linked.map { |id| "Delivery '#{id}'" }.join(', ')}")
+        end
+      end
+    end
+  end
+
+  it 'falls back for an electric baseboard pair with an HRV, naming the delivery' do
+    systems = hvac_systems(l200_path)
+    swap_heating(systems, nil)
+    baseboard_delivery(systems)
+    make_recovery(systems, 'Heat recovery ventilator', ['Delivery-44989380'])
+    plan = BOSS::BaselineHvacPlanner.new.plan(systems, '90.1-2019')
+    expect(plan.status).to eq :fallback
+    expect(plan.messages).to eq ["Exhaust air heat / energy recovery (missing_input): Recovery ventilation has no Integration, and it can't " \
+                                 "be inferred: Delivery 'Delivery-44989380' is not central air distribution. BOSS models recovery " \
+                                 "only as 'Integrated with central air distribution'."]
+  end
+
+  # The furnace pair builds one shared furnace loop with outdoor air; its PTACs take none
+  # (gem measure.rb:93-97, :141-167). ComStock adds recovery to that loop.
+  describe 'on the furnace loop' do
+    furnace = 'Delivery-44989380'
+    ptac = 'Delivery-44989400'
+    hrv = 'Heat recovery ventilator'
+    central = 'Integrated with central air distribution'
+    recovery_steps = ['apply_standard_hvac_sizing_and_efficiency', 'upgrade_hvac_exhaust_air_energy_or_heat_recovery']
+
+    def plan(systems, **options) = BOSS::BaselineHvacPlanner.new(**options).plan(systems, '90.1-2019')
+
+    it 'gives the pair a shared air loop that carries only the furnace delivery' do
+      expect(select(hvac_systems(l200_path)).first.air_loop).to eq(layout: :shared, delivery_ids: [furnace])
+    end
+
+    [nil, central].each do |integration|
+      it "plans an HRV linked to the furnace delivery (Integration #{integration ? 'central' : 'absent'}) with ComStock and the latent-0 step" do
+        systems = make_recovery(hvac_systems(l200_path), hrv, [furnace], integration)
+        results = select(systems)
+        expect(results.map { |r| [r.status, r.measure, r.basis] }).to eq [[:match, 'hvac_heating_with_terminal_cooling', nil],
+                                                                          [:match, 'upgrade_hvac_exhaust_air_energy_or_heat_recovery', :policy]]
+        expect(results.last.messages.first.start_with?('Integration inferred')).to be integration.nil?
+        plan = plan(systems)
+        expect(plan.status).to eq(:topology), plan.messages.join("\n")
+        expect(plan.steps.first[:arguments]).to include(topology_measure: 'hvac_heating_with_terminal_cooling')
+        expect(plan.steps.map { |s| s[:measure_dir_name] }.last(3)).to eq recovery_steps + ['modify_existing_heat_recovery']
+      end
+    end
+
+    it 'leaves an ERV on the furnace loop to ComStock, with no latent-0 step' do
+      plan = plan(make_recovery(hvac_systems(l200_path), 'Energy recovery ventilator', [furnace]))
+      expect(plan.status).to eq(:topology), plan.messages.join("\n")
+      expect(plan.steps.map { |s| s[:measure_dir_name] }.last(2)).to eq recovery_steps
+    end
+
+    it 'adds no kitchen and dining sentence for a PrimarySchool, since the furnace loop is shared' do
+      plan = plan(make_recovery(hvac_systems(l200_path), hrv, [furnace]), building_type: 'PrimarySchool')
+      expect(plan.status).to eq(:topology), plan.messages.join("\n")
+      text = plan.note_entries.map { |n| n[:text] }.join(' ')
+      expect(text).to include('Exhaust air heat / energy recovery')
+      expect(text).not_to include('kitchen and dining zones have no audited recovery')
+    end
+
+    it 'falls back on row 83 when approximations are off' do
+      plan = plan(make_recovery(hvac_systems(l200_path), hrv, [furnace]), allow_approximations: false)
+      expect(plan.status).to eq :fallback
+      expect(plan.messages).to eq ['Exhaust air heat / energy recovery (not_mappable): Exhaust air heat / energy recovery: no ' \
+                                   'buildingsync-measures-gem measure (mapping doc row 83); BOSS models it with ComStock only when ' \
+                                   'approximations are allowed.']
+    end
+
+    advice = "Delivery '#{ptac}' is a cooling-only PTAC paired with central furnace delivery '#{furnace}'. The PTACs take no " \
+             'outdoor air in the model; all outdoor air goes through the furnace air loop, so recovery is modeled there. ' \
+             "Link the recovery record to '#{furnace}' only."
+    [[ptac], [furnace, ptac]].product([central, nil], [true, false]).each do |links, integration, allow|
+      it "blocks recovery linked to #{links.join(' and ')} (Integration #{integration ? 'central' : 'absent'}, " \
+         "approximations #{allow ? 'on' : 'off'}), advising the furnace delivery only" do
+        systems = make_recovery(hvac_systems(l200_path), hrv, links, integration)
+        recovery = BOSS::HvacTopologySelector.new(allow_approximations: allow).select(systems).last
+        expect([recovery.status, recovery.blocking, recovery.messages]).to eq [:conflicting_input, nil, [advice]]
+        expect(plan(systems, allow_approximations: allow).status).to eq :fallback
+      end
+    end
+
+    it 'writes ComStock and the latent-0 step into the report for an HRV on the furnace delivery' do
+      Dir.mktmpdir do |dir|
+        path = File.join(dir, 'pair_hrv.xml')
+        File.write(path, make_recovery(hvac_systems(l200_path), hrv, [furnace]).document.to_s)
+        BOSS::Boss.write_baseline_osw(path, dir, nil, ASHRAE90_1, require_l200: true)
+        report = JSON.parse(File.read(File.join(dir, 'baseline', 'hvac_mapping_report.json')))
+        expect(report['status']).to eq 'topology'
+        expect(report['hvac_steps']).to eq ['apply_hvac_topology_to_zone_scope'] + recovery_steps + ['modify_existing_heat_recovery']
+        expect(report['notes'].map { |n| [n['level'], n['basis']] }).to include(['warn', 'policy'])
+      end
+    end
+  end
+end
+
+RSpec.describe 'Heating with terminal cooling: DOAS and Ventilation Only' do
+  include TerminalCoolingFixture
+
+  l200_path = File.expand_path('../../files/v2.7.0/l200_hvac/Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml', __dir__)
+  ventilation = { 'Dedicated outdoor air system' => ['hvac_doas', 'Dedicated Outdoor Air System'],
+                  'Supply only' => ['hvac_ventilation_only', 'Ventilation Only'] }
+  # The sources that build no air loop: their PTACs take no outdoor air once a DOAS is planned.
+  shapes = {
+    'Electric baseboard with cooling-only PTAC' => ->(s) { [swap_heating(s, nil), baseboard_delivery(s)] },
+    'Hot water baseboard with cooling-only PTAC' => ->(s) { [swap_heating(s, 'Natural gas'), baseboard_delivery(s)] },
+    'PTAC with hot water coil' => ->(s) { [swap_heating(s, 'Natural gas'), hot_water_coil(s)] }
+  }
+
+  def plan(systems, operation: 'create') = BOSS::BaselineHvacPlanner.new.plan(systems, '90.1-2019', operation:)
+
+  shapes.each do |configuration, shape|
+    ventilation.each do |type, (measure, _)|
+      it "plans #{configuration} with a stand-alone #{type}: conditioning, #{measure}, sizing" do
+        systems = hvac_systems(l200_path)
+        instance_exec(systems, &shape)
+        result = plan(add_ventilation(systems, type))
+
+        expect(result.status).to eq(:topology), result.messages.join("\n")
+        expect(result.steps.map { |s| s[:arguments][:topology_measure] || s[:measure_dir_name] }).to eq(
+          ['hvac_heating_with_terminal_cooling', measure, 'apply_standard_hvac_sizing_and_efficiency']
+        )
+      end
+    end
+  end
+
+  ventilation.each do |type, (_, name)|
+    it "falls back for the central furnace pair with a stand-alone #{type}, citing mapping doc line 96" do
+      result = plan(add_ventilation(hvac_systems(l200_path), type))
+
+      expect(result.status).to eq(:fallback)
+      expect(result.messages).to eq(["#{name} cannot be added to Central furnace with cooling-only PTAC: the furnace air loop " \
+                                     'already serves every zone in scope and supplies their outdoor air, and a separate ' \
+                                     'ventilation loop cannot share zones with an air loop (mapping doc line 96).'])
+    end
+  end
+
+  # The DOAS delivery is claimed as a ventilation delivery before pairing, so the NoHeating and
+  # NoCooling sources it references (its own, or the pair's explicit-form ones) never make it a
+  # pairing candidate, in either pair form.
+  { 'Central furnace with cooling-only PTAC' => ->(_) {} }.merge(shapes.first(1).to_h).each do |configuration, shape|
+    [[false, false], [false, true], [true, false]].each do |absent, shared|
+      it "keeps #{configuration} (#{absent ? 'absent' : 'explicit'} form) apart from a DOAS delivery on " \
+         "#{shared ? "the pair's" : 'its own'} NoHeating and NoCooling sources" do
+        systems = hvac_systems(l200_path)
+        instance_exec(systems, &shape)
+        absent_form(systems) if absent
+        pair, doas, *rest = BOSS::HvacTopologySelector.new.select(add_ventilation(systems, 'Dedicated outdoor air system', shared:))
+
+        expect(rest).to eq([])
+        expect(pair).to have_attributes(status: :match, configuration:, basis: absent ? :policy : nil,
+                                        group_key: [:delivery_pair, 'Delivery-44989380', 'Delivery-44989400'])
+        expect(pair.record_ids & ['D-V', 'HS-V', 'CS-V']).to eq([])
+        expect(doas).to have_attributes(status: :match, measure: 'hvac_doas', record_ids: ['OtherHVACSystemType-44989440', 'D-V'])
+      end
+    end
+  end
+
+  shapes.keys.unshift('Central furnace with cooling-only PTAC').each do |configuration|
+    it "falls back as not_mappable for #{configuration} with operation replace" do
+      systems = hvac_systems(l200_path)
+      instance_exec(systems, &shapes[configuration]) if shapes.key?(configuration)
+      result = plan(systems, operation: 'replace')
+
+      expect(result.status).to eq(:fallback)
+      expect(result.messages).to eq(["#{configuration} (not_mappable): hvac_heating_with_terminal_cooling can only create HVAC " \
+                                     "in zones that have none apart from a DOAS; operation 'replace' is not supported."])
     end
   end
 end
@@ -469,7 +749,7 @@ RSpec.describe 'Heating with terminal cooling: NoCooling / NoHeating references'
       expect([result.status, result.configuration, result.blocking, result.basis]).to eq [:match, configuration, nil, nil]
       expect(result.record_ids).to eq ['Delivery-44989380', 'Delivery-44989400', 'HeatingSource-44989520', 'CoolingSource-NoCooling',
                                        'HeatingSource-NoHeating', 'CoolingSource-44989500']
-      expect(result.messages.length).to eq 1
+      expect(result.messages).to eq [TerminalCoolingFixture::FURNACE_PAIR_TEXT]
     end
   end
 
@@ -498,7 +778,7 @@ RSpec.describe 'Heating with terminal cooling: NoCooling / NoHeating references'
       result = pair(absent_form(hvac_systems(l200_path), **drop))
       expect([result.status, result.configuration, result.blocking, result.basis]).to eq [:match, configuration, nil, :policy]
       expect(result.measure_arguments).to eq('heating_source' => 'central_gas_furnace')
-      expect(result.messages.last).to eq warning
+      expect(result.messages).to eq [TerminalCoolingFixture::FURNACE_PAIR_TEXT, warning]
 
       result = pair(absent_form(hvac_systems(l200_path), **drop), allow_approximations: false)
       expect([result.status, result.configuration, result.blocking, result.basis]).to eq [:missing_input, configuration, nil, nil]
@@ -613,12 +893,20 @@ module PairingCardinalityBuilder
       "<CoolingSourceID IDref=\"#{source}\"/></Delivery>"
   end
 
-  def system(id, sources, deliveries, premises: [['Building', 'B-1']], plant_xml: '')
+  # An HRV with no Integration, linked to the given deliveries.
+  def hrv(id, *links)
+    "<OtherHVACSystem ID=\"#{id}\"><OtherHVACType><MechanicalVentilation><VentilationType>Heat recovery ventilator</VentilationType>" \
+      "</MechanicalVentilation></OtherHVACType><LinkedDeliveryIDs>#{links.map { |l| "<LinkedDeliveryID IDref=\"#{l}\"/>" }.join}" \
+      '</LinkedDeliveryIDs></OtherHVACSystem>'
+  end
+
+  def system(id, sources, deliveries, premises: [['Building', 'B-1']], plant_xml: '', others: [])
     heating, cooling = sources.partition { |s| s.start_with?('<HeatingSource') }
+    other_xml = others.empty? ? '' : "<OtherHVACSystems>#{others.join}</OtherHVACSystems>"
     "<HVACSystem ID=\"#{id}\">#{plant_xml}<HeatingAndCoolingSystems><ZoningSystemType>Single zone</ZoningSystemType><HeatingSources>" \
       "#{heating.join}<HeatingSource ID=\"HS-NH\"><HeatingSourceType><NoHeating/></HeatingSourceType></HeatingSource></HeatingSources>" \
       "<CoolingSources>#{cooling.join}<CoolingSource ID=\"CS-NC\"><CoolingSourceType><NoCooling/></CoolingSourceType></CoolingSource>" \
-      "</CoolingSources><Deliveries>#{deliveries.join}</Deliveries></HeatingAndCoolingSystems>#{prem(*premises)}</HVACSystem>"
+      "</CoolingSources><Deliveries>#{deliveries.join}</Deliveries></HeatingAndCoolingSystems>#{other_xml}#{prem(*premises)}</HVACSystem>"
   end
 
   # whole: adds Section S-W, the building's 'Whole building' Section.
@@ -668,8 +956,9 @@ RSpec.describe 'Heating with terminal cooling: pairing cardinality' do
         expect([result.status, result.configuration, result.blocking, result.basis]).to eq [:match, electric_baseboard, nil, nil]
         expect(result.record_ids).to eq ids
         expect(result.group_key).to eq [:delivery_pair, *ids.take_while { |id| id.start_with?('D-') }]
-        expect(result.messages).to eq ['Source inventory kept as recorded: HS-E quantity 1, CS-P quantity 1. ' \
-                                       'Generated: one PTAC per model zone in scope.', union]
+        expect(result.messages).to eq ['Generated: one electric baseboard and one cooling-only PTAC per zone in scope, including any ' \
+                                       'zone without a thermostat, the PTACs supplying outdoor air unless a DOAS or ventilation-only ' \
+                                       'system is also planned.', union]
         expect(steps(plan(systems, allow_approximations: allow))).to eq ['{"heating_source":"electric_baseboard"}']
       end
     end
@@ -685,6 +974,32 @@ RSpec.describe 'Heating with terminal cooling: pairing cardinality' do
     expect(steps(plan(systems))).to eq ['{"heating_source":"electric_baseboard"}']
   end
 
+  # C9: every furnace delivery of a union is on the one furnace loop, so recovery must link them all.
+  it 'gives a one-furnace union an air loop over every furnace delivery, which recovery must link' do
+    union = lambda do |*links|
+      facility(system('H-1', [furnace('HS-F'), ptac_source('CS-P')],
+                      [central('D-F1', 'HS-F', sa), central('D-F2', 'HS-F', sb), ptac('D-P', 'CS-P')], others: [hrv('O-1', *links)]))
+    end
+    pair, recovery = select(union.call('D-F1', 'D-F2'))
+    expect([pair.status, pair.configuration, pair.air_loop]).to eq [:match, 'Central furnace with cooling-only PTAC',
+                                                                    { layout: :shared, delivery_ids: ['D-F1', 'D-F2'] }]
+    expect(pair.messages).to eq ['Generated: one constant-volume gas furnace air loop serving every zone in scope and supplying their ' \
+                                 'outdoor air, and one cooling-only PTAC without outdoor air per zone in scope, including any ' \
+                                 'zone without a thermostat.',
+                                 'Heating deliveries D-F1, D-F2 and PTAC deliveries D-P serve the same premises together, so they are ' \
+                                 'one configuration.']
+    expect(recovery).to have_attributes(status: :match, measure: 'upgrade_hvac_exhaust_air_energy_or_heat_recovery')
+    planned = plan(union.call('D-F1', 'D-F2'))
+    expect(planned.status).to eq(:topology), planned.messages.join("\n")
+    expect(planned.steps.map { |s| s[:measure_dir_name] }.last).to eq 'modify_existing_heat_recovery'
+
+    expect(plan(union.call('D-F1')).messages).to include('Recovery ventilation does not serve deliveries D-F2.')
+    expect(select(union.call('D-F1', 'D-P')).last.messages)
+      .to eq ["Delivery 'D-P' is a cooling-only PTAC paired with central furnace deliveries 'D-F1', 'D-F2'. The PTACs take no " \
+              'outdoor air in the model; all outdoor air goes through the furnace air loop, so recovery is modeled there. ' \
+              "Link the recovery record to 'D-F1', 'D-F2' only."]
+  end
+
   it 'pairs hot-water baseboards on one boiler plant as one configuration' do
     systems = facility(system('H-1', [hot_water('HS-W1', 'HP-1'), hot_water('HS-W2', 'HP-1'), ptac_source('CS-P')],
                               [baseboard('D-B1', 'HS-W1', sa), baseboard('D-B2', 'HS-W2', sb), ptac('D-P', 'CS-P')], plant_xml: plants('HP-1')))
@@ -692,6 +1007,11 @@ RSpec.describe 'Heating with terminal cooling: pairing cardinality' do
     expect([result.status, result.configuration]).to eq [:match, hot_water_baseboard]
     expect(result.measure_arguments).to eq('heating_source' => 'hot_water_baseboard', 'boiler_fuel' => 'NaturalGas')
     expect(result.record_ids.last).to eq 'HP-1'
+    expect(result.messages).to eq ['Generated: one hot-water baseboard and one cooling-only PTAC per zone in scope, including any zone ' \
+                                   'without a thermostat, the baseboards on a new NaturalGas boiler loop, the PTACs supplying outdoor ' \
+                                   'air unless a DOAS or ventilation-only system is also planned.',
+                                   'Heating deliveries D-B1, D-B2 and PTAC deliveries D-P serve the same premises together, so they are ' \
+                                   'one configuration.']
   end
 
   {

@@ -4,32 +4,48 @@ flowchart TD
   SYS -- yes --> DUP{"IDs unique?"}
   DUP -- no --> R_CONF["conflicting_input"]
   DUP -- yes --> SPLIT["Deliveries owned by a ventilation record<br/>are judged with that record, not as conditioning"]
-  SPLIT --> SEL["Each remaining Delivery: follow HeatingSourceID / CoolingSourceID<br/>→ sources → Heating / Cooling / Condenser plants"]
+  SPLIT --> PAIR{"Pairing: heating-only gas furnace or perimeter baseboard<br/>+ cooling-only PTAC deliveries, same HVACSystem,<br/>same normalized premises (one-to-one, or a union<br/>of one variant whose parts cover the same premises)"}
+  PAIR -- "paired, halves pass reject rows,<br/>absent and guards, boiler fuel" --> PMATCH["match: hvac_heating_with_terminal_cooling<br/>central_gas_furnace (air_loop shared) ·<br/>electric_baseboard · hot_water_baseboard (boiler_fuel)<br/>(absent NoCooling/NoHeating reference: policy WARN,<br/>missing_input without approximations)"]
+  PAIR -- "overlapping pairs, different furnaces / plants / fuels,<br/>leftovers on both sides, half fails guards" --> R_CONF
+  PAIR -- "a half fires a reject row,<br/>unsupported or district boiler fuel" --> NM
+  PAIR -- "boiler fuel missing or Unknown" --> MISS
+  PAIR -- "not paired (hint added to a blocking result)" --> SEL
+  SEL["Each remaining Delivery: follow HeatingSourceID / CoolingSourceID<br/>→ sources → Heating / Cooling / Condenser plants"]
   SEL --> REFOK{"References resolve; source IDs<br/>and premises present?"}
   REFOK -- "broken / conflicting" --> R_CONF
   REFOK -- "field missing" --> MISS
   REFOK -- yes --> RULES{"DELIVERY_RULES + NOT_MAPPABLE_DELIVERY"}
-  RULES -- "one supported rule" --> GUARD{"Must-be-absent elements absent<br/>and guards pass?"}
-  GUARD -- no --> R_CONF
-  GUARD -- yes --> MATCH["match:<br/>PTAC→hvac_ptac · PTHP→hvac_pthp<br/>RTU AC→hvac_packaged_rooftop_ac<br/>RTU HP→hvac_packaged_rooftop_heat_pump<br/>(supplemental_heating_fuel from HeatPumpBackupSystemFuel)<br/>Pkg VAV HW reheat · VAV HW reheat<br/>Warm air furnace · VRF · 4-pipe FCU"]
-  RULES -- "gap rule" --> GAP["mapping_gap:<br/>VAV electric reheat, WLHP, GSHP,<br/>chilled beam, radiant"]
-  RULES -- "one not-mappable hit" --> NM["not_mappable:<br/>split DX, split/mini/multi-split HP, SPVAC/SPVHP,<br/>field-assembled DX, 2-pipe fan coil, baseboard/radiator,<br/>heating-only or cooling-only pair, multizone CAV / CAV reheat,<br/>VAV no reheat, unsupported VAV reheat, UFAD, evaporative,<br/>steam/district/solar heat, absorption/district cooling,<br/>air-cooled chiller"]
+  RULES -- "one supported rule" --> GUARD{"Must-be-absent elements absent,<br/>guards pass, boiler fuels agree?"}
+  GUARD -- no ---> R_CONF
+  GUARD -- "PTAC HW coil fuel<br/>missing / Unknown" --> MISS
+  GUARD -- "PTAC HW coil fuel<br/>unsupported / district" --> NM
+  GUARD -- yes --> MATCH["match:<br/>PTAC→hvac_ptac · PTHP→hvac_pthp<br/>RTU AC→hvac_packaged_rooftop_ac<br/>RTU HP→hvac_packaged_rooftop_heat_pump<br/>(supplemental_heating_fuel from HeatPumpBackupSystemFuel)<br/>Pkg VAV HW reheat · VAV HW reheat<br/>Warm air furnace · VRF · 4-pipe FCU<br/>PTAC hot water coil→hvac_heating_with_terminal_cooling<br/>(hot_water_ptac_coil, boiler_fuel)"]
+  RULES -- "one mapping-gap rule" --> GAP["mapping_gap:<br/>VAV electric reheat, WLHP, GSHP,<br/>chilled beam, radiant"]
+  RULES -- "one not-mappable hit" --> NM["not_mappable:<br/>split DX, split/mini/multi-split HP, SPVAC/SPVHP,<br/>field-assembled DX, 2-pipe fan coil, baseboard/radiator,<br/>cooling-only PTAC, cooling-only fan coil / VRF / radiant,<br/>heating-only fan coil / radiant,<br/>multizone CAV / CAV reheat,<br/>VAV no reheat, unsupported VAV reheat, UFAD, evaporative,<br/>steam/district/solar heat, absorption/district cooling,<br/>air-cooled chiller"]
   RULES -- "more than one hit" --> R_CONF
   RULES -- "no hit" --> MISS["missing_input"]
   SPLIT --> OTH["Each OtherHVACSystem"]
   OTH --> EQ{"Spot exhaust, humidifier, dehumidifier,<br/>air cleaner, natural ventilation?"}
   EQ -- yes --> NM
   EQ -- no --> VENT{"VentilationType"}
-  VENT -- "missing" --> MISS
+  VENT -- "no MechanicalVentilation, Other, or<br/>untyped / None / Unknown beside<br/>other equipment" --> MISS
   VENT -- "more than one" --> R_CONF
-  VENT -- "HRV / ERV / Exhaust only" --> NM
-  VENT -- "integrated with air distribution" --> INTEG["integrated<br/>(linked deliveries judged as conditioning)"]
-  VENT -- "None" --> ANNOT["no_hvac<br/>(explicitly no HVAC, or no separate<br/>ventilation equipment)"]
+  VENT -- "Exhaust only" --> NM
+  VENT -- "HRV / ERV" --> RCHK{"Integrated with central air (or none and<br/>every link central air)? Links resolve, not to<br/>ventilation equipment or a pair's PTAC half?<br/>Approximations allowed? Guards pass?"}
+  RCHK -- "no (row 83)" --> RNM["not mappable (row 83): stand-alone,<br/>other Integration, on ventilation equipment<br/>or an unconditioned air path,<br/>approximations off"]
+  RNM --> NM
+  RCHK -- "broken or repeated link, guard fails,<br/>pair's PTAC half, non-central link" --> R_CONF
+  RCHK -- "no links; no Integration<br/>with a non-central link" --> MISS
+  RCHK -- yes --> RMATCH["match (policy WARN):<br/>upgrade_hvac_exhaust_air_energy_or_heat_recovery<br/>(restaurant types: non-blocking note, no recovery)"]
+  VENT -- "integrated with air distribution" --> INTEG["integrated: non-blocking note<br/>(linked deliveries judged as conditioning)"]
+  VENT -- "None / no type on conditioned deliveries" --> ANNOT["no_hvac / missing_input: non-blocking note<br/>(no separate ventilation equipment, row 89);<br/>None / no type on unconditioned deliveries blocks"]
   VENT -- "Supply only / DOAS" --> VCHK{"Links resolve and not shared?<br/>Deliveries unconditioned?<br/>Stand-alone, single-duct CAV?<br/>Guards pass?"}
   VCHK -- "broken / shared link, guard fails" --> R_CONF
   VCHK -- "deliveries heated or cooled" --> NM
   VCHK -- "requirements not met" --> MISS
-  VCHK -- yes --> VMATCH["match: Supply only → hvac_ventilation_only<br/>DOAS → hvac_doas"]
+  VCHK -- yes ---> VMATCH["match: Supply only → hvac_ventilation_only<br/>DOAS → hvac_doas"]
+  PMATCH --> PREM
+  RMATCH --> PREM
   MATCH --> PREM["Attach premises: own LinkedPremises,<br/>else inherit HVACSystem's"]
   VMATCH --> PREM
   PREM --> OUT(["Results → Planner"])

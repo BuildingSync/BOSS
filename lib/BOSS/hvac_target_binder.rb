@@ -7,6 +7,7 @@
 # *******************************************************************************
 
 require 'json'
+require 'BOSS/hvac_topology_selector'
 
 module BOSS
   # Binds a matched HvacTopologySelector result to model zones.
@@ -21,6 +22,9 @@ module BOSS
     STANDARDS_TEMPLATES = ['DOE Ref Pre-1980', 'DOE Ref 1980-2004', '90.1-2004', '90.1-2007', '90.1-2010',
                            '90.1-2013', '90.1-2016', '90.1-2019'].freeze
     OPERATIONS = ['create', 'replace'].freeze
+    # Topology measures whose operation choice offers only 'create' (mirrors the measures' operation
+    # choices; hvac_heating_with_terminal_cooling measure.rb:19-20).
+    CREATE_ONLY_MEASURES = [HvacTopologySelector::TERMINAL_COOLING_MEASURE].freeze
 
     Binding = Struct.new(:status, :step, :messages, keyword_init: true)
 
@@ -29,7 +33,8 @@ module BOSS
     # @param standards_template [String] one of STANDARDS_TEMPLATES
     # @param zone_names [Array<String>, nil] exact model zone names for the result's premises;
     #   when given, the step uses zone_scope explicit_zone_names instead of all_model_zones
-    # @return [Binding] status :bound with an OSW step spec, or the reason it cannot bind
+    # @return [Binding] status :bound with an OSW step spec, or the reason it cannot bind (:not_mappable
+    #   for an operation other than 'create' on a CREATE_ONLY_MEASURES measure)
     def bind(result, operation:, standards_template:, zone_names: nil)
       raise ArgumentError, "Unsupported operation '#{operation}'" if !OPERATIONS.include?(operation)
       if !STANDARDS_TEMPLATES.include?(standards_template)
@@ -39,6 +44,12 @@ module BOSS
         raise ArgumentError, 'zone_names must be a non-empty array of non-empty strings'
       end
       return Binding.new(status: result.status, step: nil, messages: result.messages) if result.status != :match
+
+      if operation != 'create' && CREATE_ONLY_MEASURES.include?(result.measure)
+        return Binding.new(status: :not_mappable, step: nil,
+                           messages: ["#{result.measure} can only create HVAC in zones that have none apart from a DOAS; " \
+                                      "operation '#{operation}' is not supported."])
+      end
       return Binding.new(status: :bound, step: step(result, operation, standards_template, zone_names), messages: []) if zone_names
 
       unbound = result.premises.reject { |premise| WHOLE_BUILDING_PREMISES.include?(premise[:type]) }

@@ -7,15 +7,16 @@ flowchart TD
   SELECT --> PROP["Drop results of proposed systems<br/>(named by a Measure's AlternativeSystemReplacement<br/>or ModifiedSystem; computed in boss.rb)"]
   PROP --> ANY{"Any results left?"}
   ANY -- no --> FB
-  ANY -- yes --> ALL{"Every result is match?<br/>(any other status falls back,<br/>including integrated and no_hvac)"}
-  ALL -- no --> FB
-  ALL -- yes --> GROUP["Group by (measure, measure_arguments);<br/>merge premises; split into<br/>conditioning and ventilation"]
-  GROUP --> CFG{"Configuration checks (all reasons reported together):<br/>exactly 1 conditioning; at most 1 ventilation;<br/>if ventilation, conditioning is zone equipment<br/>(ptac, pthp, four_pipe_fan_coil, vrf)"}
-  CFG -- "any fails" --> FB
-  CFG -- pass --> NORM["normalize_premises: Section links covering the building<br/>(Whole building, or all non-empty sections) → Building"]
-  NORM --> BIND["HvacTargetBinder.bind<br/>conditioning: given operation (create/replace)<br/>ventilation: always create"]
-  BIND --> OK{"All bindings bound?"}
+  ANY -- yes --> ALL{"No blocking result?<br/>(non-blocking results and matches<br/>with a basis or message become notes)"}
+  ALL -- "no (blocking result)" --> FB
+  ALL -- yes --> GROUP["Split off recovery matches; group the rest by<br/>(measure, measure_arguments); merge each group's premises<br/>(normalize_premises: Section links covering the building<br/>→ Building); split into conditioning and ventilation"]
+  GROUP --> CFG["Collect configuration reasons:<br/>exactly 1 conditioning; at most 1 ventilation;<br/>ventilation only if conditioning builds no air loop<br/>(Result air_loop nil: ptac, pthp, four_pipe_fan_coil, vrf,<br/>heating_with_terminal_cooling except central_gas_furnace)"]
+  CFG --> REC["With recovery and one conditioning configuration,<br/>add recovery reasons: conditioning has an air_loop<br/>(RTU AC/HP, warm air furnace, PVAV/VAV HW reheat,<br/>central_gas_furnace pair); recovery links every<br/>air_loop delivery_id; whole building; no ventilation;<br/>one HRV/ERV type"]
+  REC --> ANYR{"Any reasons?<br/>(all reported together)"}
+  ANYR -- yes --> FB
+  ANYR -- no --> BIND["HvacTargetBinder.bind<br/>conditioning: given operation (create/replace)<br/>ventilation: always create"]
+  BIND --> OK{"All bindings bound?<br/>(replace on hvac_heating_with_terminal_cooling:<br/>not_mappable)"}
   OK -- no --> FB
-  OK -- yes --> SIZE["Steps: conditioning → ventilation →<br/>apply_standard_hvac_sizing_and_efficiency(template)"]
-  SIZE --> TOPO(["Plan :topology with steps"])
-  FB(["Plan :fallback with reason messages"])
+  OK -- yes --> SIZE["Steps: conditioning → ventilation →<br/>apply_standard_hvac_sizing_and_efficiency(template)<br/>→ ComStock recovery (audited recovery only)<br/>→ modify_existing_heat_recovery latent 0<br/>(audited HRV only)"]
+  SIZE --> TOPO(["Plan :topology with steps and notes<br/>(kitchen/dining sentence for per_zone recovery hosts)"])
+  FB(["Plan :fallback with reason messages and notes"])

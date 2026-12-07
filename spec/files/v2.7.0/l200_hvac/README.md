@@ -4,28 +4,44 @@ BuildingSync files whose detailed HVAC data maps to a buildingsync-measures-gem 
 `BaselineHvacPlanner` builds the L200 baseline HVAC workflow instead of falling back to the L100
 generic HVAC workflow (`create_typical_building_from_model` with `add_hvac = true`).
 
-Each file is `../example-smalloffice-level2-built-2012.xml` (template 90.1-2013) with its
-`HVACSystem` replaced by one supported configuration. The new `HVACSystem` keeps the original
-`LinkedPremises`, which cover the whole building.
+Each generated `l200_*.xml` file is `../example-smalloffice-level2-built-2012.xml` (template
+90.1-2013) with its `HVACSystem` replaced by one supported configuration. The new `HVACSystem`
+keeps the original `LinkedPremises`, which cover the whole building.
+
+`Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml` is hand-written, not generated: it
+restates the user-defined HVAC fields of `../Example_NYC_Energy_Efficiency_Report_Property_2.xml`
+as standard elements (a central gas furnace delivery and a cooling-only PTAC delivery, in the
+explicit `NoCooling` / `NoHeating` form). Its template is DOE Ref Pre-1980. Edit it by hand.
 
 ## Regenerating
 
-The XML files are generated; edit `generate.rb` rather than the XML, then run from the repo root:
+The `l200_*.xml` files are generated; edit `generate.rb` rather than the XML, then run from the repo root:
 
 ```
 ruby spec/files/v2.7.0/l200_hvac/generate.rb
 ```
 
 - `CONDITIONING` defines one conditioning configuration per supported selector rule
-  (`DELIVERY_RULES` rows with status `:match` in `lib/BOSS/hvac_topology_selector.rb`).
+  (`DELIVERY_RULES` rows with status `:match` in `lib/BOSS/hvac_topology_selector.rb`), plus the
+  electric and hot-water baseboard pairs of `hvac_heating_with_terminal_cooling`. A spec,
+  `spec/tests/unit/l200_hvac_fixtures_spec.rb`, checks that every `:match` row and every pair
+  variant has a fixture.
+- A `pair:` entry is the `DeliveryType` of a separate cooling-only delivery, written in the
+  explicit form of mapping doc line 38: `Delivery-1` heats only (its CoolingSource is
+  `CoolingSource-None`, with `NoCooling`), and `Delivery-2` cools only (its HeatingSource is
+  `HeatingSource-None`, with `NoHeating`).
 - `EXAMPLES` maps each output name to a conditioning configuration plus an optional
   `VentilationType` (`Supply only` or `Dedicated outdoor air system`). Ventilation adds a
   stand-alone `OtherHVACSystem` linked to an unconditioned single-duct CAV delivery.
-- The planner only accepts ventilation alongside zone equipment (PTAC, PTHP, four-pipe fan coil,
-  VRF), so do not pair it with rooftop, furnace, or VAV configurations.
+- The planner adds ventilation only to a configuration that builds no air loop (PTAC, PTHP,
+  four-pipe fan coil, VRF, PTAC with hot water coil, and the baseboard pairs), so do not combine
+  it with rooftop, furnace, or VAV configurations.
 
-After adding an example, add it to `topology_configs` in
-`spec/tests/integration/write_and_run_osws_spec.rb`.
+After adding an example, consider adding it to `topology_configs` in
+`spec/tests/integration/write_and_run_osws_spec.rb`; each entry adds a full simulation. Of the
+three `hvac_heating_with_terminal_cooling` fixtures, only `l200_hot_water_baseboard_ptac.xml` is
+simulated there, since it covers the boiler loop, the baseboards and the PTACs. The NYC file is
+simulated with DOE Ref Pre-1980.
 
 ## Coverage
 
@@ -47,6 +63,10 @@ Every plan ends with `apply_standard_hvac_sizing_and_efficiency`.
 | `l200_pthp_doas.xml` | `hvac_pthp` + `hvac_doas` |
 | `l200_four_pipe_fan_coil_doas.xml` | `hvac_four_pipe_fan_coil` + `hvac_doas` |
 | `l200_vrf_doas.xml` | `hvac_vrf` + `hvac_doas` |
+| `l200_ptac_hot_water_coil.xml` | `hvac_heating_with_terminal_cooling` (`hot_water_ptac_coil`, `NaturalGas` boiler) |
+| `l200_electric_baseboard_ptac.xml` | `hvac_heating_with_terminal_cooling` (`electric_baseboard`) |
+| `l200_hot_water_baseboard_ptac.xml` | `hvac_heating_with_terminal_cooling` (`hot_water_baseboard`, `NaturalGas` boiler) |
+| `Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml` (hand-written, DOE Ref Pre-1980) | `hvac_heating_with_terminal_cooling` (`central_gas_furnace`) |
 
 Not covered: mapping-gap configurations (packaged/built-up VAV with electric reheat, water-loop
 heat pump, ground-source heat pump, chilled beam, radiant) always fall back to L100 until their

@@ -155,6 +155,16 @@ RSpec.describe BOSS::HvacTopologySelector do
       result = select_from(system_xml.call(**exact_cases['Packaged Terminal Air Conditioner'][1]), prefix: 'auc').first
       expect(result).to have_attributes(status: :match, measure: 'hvac_ptac')
     end
+
+    # The outdoor-air air loop each match builds: one per zone, one for all zones, or none (zone equipment).
+    per_zone = ['Packaged Rooftop Air Conditioner', 'Packaged Rooftop Heat Pump', 'Warm Air Furnace']
+    shared = ['VAV with Hot Water Reheat', 'Packaged Rooftop VAV with Hot Water Reheat']
+    exact_cases.each do |configuration, (_, args)|
+      layout = { per_zone => :per_zone, shared => :shared }.find { |list, _| list.include?(configuration) }&.last
+      it "gives #{configuration} #{layout ? "a #{layout} air loop on its delivery" : 'no air loop'}" do
+        expect(select_from(system_xml.call(**args)).first.air_loop).to eq(layout && { layout:, delivery_ids: ['D-1'] })
+      end
+    end
   end
 
   describe 'non-match results' do
@@ -735,6 +745,32 @@ RSpec.describe BOSS::HvacTopologySelector do
     it 'gives every exact match row the checks the selector calls' do
       rows = described_class::DELIVERY_RULES.select { |rule| rule[:status] == :match }
       expect(rows.reject { |rule| rule.key?(:absent) && rule.key?(:guards) }).to be_empty
+    end
+
+    it 'lets only a match carry an air loop, with a known layout and its deliveries' do
+      air_loop = { layout: :shared, delivery_ids: ['D-1'] }
+      expect(build.call(:match, measure: 'hvac_vav_hw_reheat', air_loop:).air_loop).to eq(air_loop)
+      expect { build.call(:mapping_gap, measure: 'hvac_vav_electric_reheat', air_loop:) }
+        .to raise_error(ArgumentError, 'Only a match can carry an air loop')
+      expect { build.call(:match, measure: 'hvac_ptac', air_loop: { layout: :ducted, delivery_ids: ['D-1'] }) }
+        .to raise_error(ArgumentError, /needs a layout/)
+      expect { build.call(:match, measure: 'hvac_ptac', air_loop: { layout: :shared, delivery_ids: [] }) }
+        .to raise_error(ArgumentError, /needs a layout/)
+      expect { build.call(:match, measure: 'hvac_ptac', air_loop: { layout: :shared, delivery_ids: 'D-1' }) }
+        .to raise_error(ArgumentError, /needs a layout/)
+      expect { build.call(:match, measure: 'hvac_ptac', air_loop: [:shared, ['D-1']]) }
+        .to raise_error(ArgumentError, /needs a layout/)
+    end
+
+    # Recovery hosts and the kitchen/dining sentence read these roles; mapping-gap rows stay unset
+    # until a PR promotes them (electric reheat and Chilled Beam would build air loops).
+    it 'sets the air loop role on the per-zone and shared air-loop match rows only' do
+      roles = described_class::DELIVERY_RULES.select { |rule| rule.key?(:air_loop) }.to_h { |rule| [rule[:measure], rule[:air_loop]] }
+      expect(roles).to eq('hvac_packaged_rooftop_ac' => :per_zone, 'hvac_packaged_rooftop_heat_pump' => :per_zone,
+                          'hvac_warm_air_furnace' => :per_zone, 'hvac_packaged_rooftop_vav_hw_reheat' => :shared,
+                          'hvac_vav_hw_reheat' => :shared)
+      halves = described_class::TERMINAL_COOLING_HALVES.select { |_, half| half.key?(:air_loop) }.transform_values { |half| half[:air_loop] }
+      expect(halves).to eq('central_gas_furnace' => :shared)
     end
 
     it 'gives every pairing half its checks, and supersedes only reject rows' do

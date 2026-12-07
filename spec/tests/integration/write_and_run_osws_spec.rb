@@ -39,7 +39,8 @@ SMOKE_FILES = ['building_151.xml', 'example-smalloffice-level1.xml'].freeze
 test_configs = test_configs.select { |config| SMOKE_FILES.include?(config[0]) } if ENV['BOSS_SMOKE'] == '1'
 
 # L200 topology baselines: file_name (under spec/files/v2.7.0) => expected topology measures in step order.
-# The l200_hvac files come from spec/files/v2.7.0/l200_hvac/generate.rb; all use template 90.1-2013.
+# The l200_hvac/l200_*.xml files come from spec/files/v2.7.0/l200_hvac/generate.rb and use template 90.1-2013;
+# Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml is hand-written and uses DOE Ref Pre-1980.
 topology_configs = {
   'example-smalloffice-level2.xml' => [['hvac_packaged_rooftop_heat_pump'], 'DOE Ref 1980-2004'],
   'example-smalloffice-level2-built-2012.xml' => [['hvac_packaged_rooftop_heat_pump'], '90.1-2013'],
@@ -57,6 +58,7 @@ topology_configs = {
   'l200_hvac/l200_pthp_doas.xml' => [['hvac_pthp', 'hvac_doas'], '90.1-2013'],
   'l200_hvac/l200_four_pipe_fan_coil_doas.xml' => [['hvac_four_pipe_fan_coil', 'hvac_doas'], '90.1-2013'],
   'l200_hvac/l200_vrf_doas.xml' => [['hvac_vrf', 'hvac_doas'], '90.1-2013'],
+  'l200_hvac/l200_hot_water_baseboard_ptac.xml' => [['hvac_heating_with_terminal_cooling'], '90.1-2013'],
   'l200_hvac/Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml' => [['hvac_heating_with_terminal_cooling'], 'DOE Ref Pre-1980']
 }
 topology_configs = {} if ENV['BOSS_SMOKE'] == '1'

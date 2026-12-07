@@ -90,6 +90,39 @@ RSpec.describe BOSS::HvacTargetBinder do
       .to raise_error(ArgumentError, /operation/)
   end
 
+  describe 'create-only measures' do
+    building = [{ type: 'Building', id: 'B-1' }]
+    message = 'hvac_heating_with_terminal_cooling can only create HVAC in zones that have none apart from a DOAS; ' \
+              "operation 'replace' is not supported."
+
+    [nil, ['Core']].each do |zone_names|
+      it "returns not_mappable for replace #{zone_names ? 'with' : 'without'} explicit zone names" do
+        binding = binder.bind(match_result(building, measure: 'hvac_heating_with_terminal_cooling'),
+                              operation: 'replace', standards_template: '90.1-2019', zone_names:)
+        expect(binding).to have_attributes(status: :not_mappable, step: nil, messages: [message])
+      end
+    end
+
+    it 'still binds create' do
+      binding = binder.bind(match_result(building, measure: 'hvac_heating_with_terminal_cooling'),
+                            operation: 'create', standards_template: '90.1-2019')
+      expect(binding.status).to eq(:bound)
+      expect(binding.step[:arguments]).to include(topology_measure: 'hvac_heating_with_terminal_cooling', operation: 'create')
+    end
+
+    it 'lists the topology measures whose operation choices in the configured measure source are only create' do
+      dirs = BOSS::ExternalMeasureRepoManager.new.resolved_measure_directories(include_scenario_only: true)
+      xmls = dirs.flat_map { |dir| Dir.glob(File.join(dir, 'hvac_*', 'measure.xml')) }
+      skip 'no hvac_* topology measures in the configured measure source' if xmls.empty?
+
+      create_only = xmls.select do |path|
+        doc = REXML::Document.new(File.read(path))
+        doc.get_elements("measure/arguments/argument[name='operation']/choices/choice/value").map(&:text) == ['create']
+      end
+      expect(create_only.map { |path| File.basename(File.dirname(path)) }.uniq).to eq(described_class::CREATE_ONLY_MEASURES)
+    end
+  end
+
   it 'matches the binding measure arguments in the configured measure source' do
     dirs = BOSS::ExternalMeasureRepoManager.new.resolved_measure_directories(include_scenario_only: true)
     xml_path = dirs.map { |dir| File.join(dir, described_class::BINDING_MEASURE, 'measure.xml') }.find { |p| File.file?(p) }
