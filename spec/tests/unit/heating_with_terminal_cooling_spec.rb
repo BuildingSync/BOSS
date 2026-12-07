@@ -910,11 +910,13 @@ module PairingCardinalityBuilder
   end
 
   # whole: adds Section S-W, the building's 'Whole building' Section.
-  def facility(*systems, whole: false)
+  # extra_building: adds an empty Building B-2 to Site-1, after the modeled B-1.
+  def facility(*systems, whole: false, extra_building: false)
     sections = ['S-A', 'S-B'].map { |id| "<Section ID=\"#{id}\"><SectionType>Space function</SectionType><FloorAreas/></Section>" }
     sections << '<Section ID="S-W"><SectionType>Whole building</SectionType><FloorAreas/></Section>' if whole
     xml = '<BuildingSync><Facilities><Facility ID="F-1"><Sites><Site ID="Site-1"><Buildings><Building ID="B-1">' \
-          "<Sections>#{sections.join}</Sections></Building></Buildings></Site></Sites><Systems><HVACSystems>#{systems.join}" \
+          "<Sections>#{sections.join}</Sections></Building>#{'<Building ID="B-2"/>' if extra_building}</Buildings></Site></Sites>" \
+          "<Systems><HVACSystems>#{systems.join}" \
           '</HVACSystems></Systems></Facility></Facilities></BuildingSync>'
     REXML::XPath.first(REXML::Document.new(xml), "//*[local-name()='HVACSystems']")
   end
@@ -1188,6 +1190,36 @@ RSpec.describe 'Heating with terminal cooling: pairing cardinality' do
                        system('H-2', [electric('HS-E2'), ptac_source('CS-P2')], [baseboard('D-B2', 'HS-E2'), ptac('D-P2', 'CS-P2')], premises: [sb]))
     expect(select(systems).map(&:status)).to eq [:match, :match]
     expect(steps(plan(systems))).to eq ['{"heating_source":"electric_baseboard"}']
+  end
+end
+
+RSpec.describe 'Heating with terminal cooling: the modeled building' do
+  include PairingCardinalityBuilder
+
+  sa = ['Section', 'S-A']
+  sb = ['Section', 'S-B']
+  building = ['Building', 'B-1']
+
+  def select(systems) = BOSS::HvacTopologySelector.new.select(systems)
+
+  def plan(systems) = BOSS::BaselineHvacPlanner.new.plan(systems, '90.1-2019')
+
+  it 'pairs Sections that cover the modeled building when the file has another Building' do
+    systems = facility(system('H-1', [electric('HS-E'), ptac_source('CS-P')], [baseboard('D-B', 'HS-E', building), ptac('D-P', 'CS-P', sa, sb)]),
+                       extra_building: true)
+    expect(select(systems).map(&:status)).to eq [:match]
+    expect(plan(systems).status).to eq(:topology), plan(systems).messages.join("\n")
+  end
+
+  it 'keeps those Sections apart from the Building without a modeled building, or when another building is modeled' do
+    systems = facility(system('H-1', [electric('HS-E'), ptac_source('CS-P')], [baseboard('D-B', 'HS-E', building), ptac('D-P', 'CS-P', sa, sb)]),
+                       extra_building: true)
+    b2 = REXML::XPath.first(systems.document, "//*[local-name()='Building'][@ID='B-2']")
+    [nil, b2, BOSS::PremisesScope::ModeledBuilding.from(b2)].each do |modeled|
+      results = BOSS::HvacTopologySelector.new.select(systems, building: modeled)
+      expect(results.map(&:status)).to eq([:conflicting_input]), modeled.class.to_s
+      expect(results.first.messages.first).to include('must serve the same premises')
+    end
   end
 end
 

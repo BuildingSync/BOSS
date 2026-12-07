@@ -20,11 +20,53 @@ RSpec.describe BOSS::BaselineHvacPlanner do
   defaults = { status: :match, measure: 'hvac_ptac', configuration: 'PTAC', group_key: [:delivery, 'D-1'], premises: building,
                messages: [], record_ids: [] }
   result = ->(**members) { BOSS::HvacTopologySelector::Result.new(hvac_system_id: 'HVAC-1', **defaults, **members) }
-  hvac_systems = REXML::Document.new('<HVACSystems/>').root
+  # Facility F-1 / Site Site-1 / Building B-1, so B-1 is the modeled building.
+  hvac_systems = REXML::XPath.first(
+    REXML::Document.new('<BuildingSync><Facilities><Facility ID="F-1"><Sites><Site ID="Site-1"><Buildings><Building ID="B-1"/>' \
+                        '</Buildings></Site></Sites><Systems><HVACSystems/></Systems></Facility></Facilities></BuildingSync>'),
+    "//*[local-name()='HVACSystems']"
+  )
 
-  def plan_for(results, systems, template = '90.1-2019', operation: 'create')
+  def plan_for(results, systems, template = '90.1-2019', operation: 'create', **options)
     selector = instance_double(BOSS::HvacTopologySelector, select: results)
-    described_class.new(selector:).plan(systems, template, operation:)
+    described_class.new(selector:).plan(systems, template, operation:, **options)
+  end
+
+  describe 'building:' do
+    def stub_selector(results)
+      instance_double(BOSS::HvacTopologySelector).tap { |selector| allow(selector).to receive(:select).and_return(results) }
+    end
+
+    it 'passes the modeled building to the selector by default' do
+      selector = stub_selector([result.call])
+      plan = described_class.new(selector:).plan(hvac_systems, '90.1-2019')
+
+      expect(plan.status).to eq(:topology), plan.messages.join("\n")
+      expect(selector).to have_received(:select).with(hvac_systems, building: have_attributes(id: 'B-1'))
+    end
+
+    it 'passes an explicit ModeledBuilding through' do
+      selector = stub_selector([result.call])
+      building_element = REXML::XPath.first(hvac_systems.document, "//*[local-name()='Building']")
+      modeled = BOSS::PremisesScope::ModeledBuilding.from(building_element)
+      described_class.new(selector:).plan(hvac_systems, '90.1-2019', building: modeled)
+
+      expect(selector).to have_received(:select).with(hvac_systems, building: equal(modeled))
+    end
+
+    it 'converts a Building element, as boss.rb passes BuildingSyncReader#building_xml' do
+      selector = stub_selector([result.call])
+      building_element = REXML::XPath.first(hvac_systems.document, "//*[local-name()='Building']")
+      described_class.new(selector:).plan(hvac_systems, '90.1-2019', building: building_element)
+
+      expect(selector).to have_received(:select)
+        .with(hvac_systems, building: an_instance_of(BOSS::PremisesScope::ModeledBuilding).and(have_attributes(id: 'B-1')))
+    end
+
+    it 'rejects anything else' do
+      expect { described_class.new(selector: stub_selector([result.call])).plan(hvac_systems, '90.1-2019', building: 'B-1') }
+        .to raise_error(ArgumentError, /building: expects a PremisesScope::ModeledBuilding, a Building REXML::Element or nil, got String/)
+    end
   end
 
   it 'plans whole-building create steps, ventilation last, then sizing' do
@@ -144,12 +186,12 @@ RSpec.describe BOSS::BaselineHvacPlanner do
   end
 
   sectioned = REXML::Document.new(
-    '<BuildingSync><Building ID="B-1"><Sections>' \
+    '<BuildingSync><Facilities><Facility ID="F-1"><Sites><Site ID="Site-1"><Buildings><Building ID="B-1"><Sections>' \
     '<Section ID="S-1"><SectionType>Space function</SectionType></Section>' \
     '<Section ID="S-2"><SectionType>Space function</SectionType></Section>' \
-    '</Sections></Building><HVACSystems/></BuildingSync>'
+    '</Sections></Building></Buildings></Site></Sites><Systems><HVACSystems/></Systems></Facility></Facilities></BuildingSync>'
   )
-  sectioned_systems = REXML::XPath.first(sectioned, '//HVACSystems')
+  sectioned_systems = REXML::XPath.first(sectioned, "//*[local-name()='HVACSystems']")
   section = ->(id) { [{ type: 'Section', id: }] }
 
   it 'merges same-configuration deliveries whose Section links cover the building' do
@@ -160,6 +202,16 @@ RSpec.describe BOSS::BaselineHvacPlanner do
     expect(plan.status).to eq(:topology), plan.messages.join("\n")
     expect(plan.steps.map { |step| step[:arguments][:topology_measure] }.compact).to eq(['hvac_ptac'])
     expect(plan.steps.first[:arguments][:zone_scope]).to eq('all_model_zones')
+  end
+
+  it 'reads covering Section links as whole-building only for a modeled building' do
+    results = [result.call(premises: section.call('S-1')),
+               result.call(premises: section.call('S-2'), group_key: [:delivery, 'D-2'])]
+    plan = plan_for(results, sectioned_systems, building: nil)
+
+    expect(plan.status).to eq(:fallback)
+    expect(plan.messages.join("\n")).to match(/Section S-1, Section S-2.*only whole-building premises/)
+    expect(plan_for(results, sectioned_systems).status).to eq(:topology)
   end
 
   it 'falls back when Section links leave part of the building unserved' do
@@ -207,6 +259,83 @@ RSpec.describe BOSS::BaselineHvacPlanner do
                               topology_arguments_json: '{"supplemental_heating_fuel":"NaturalGas"}')
       expect(plan.steps.last).to eq(measure_dir_name: 'apply_standard_hvac_sizing_and_efficiency',
                                     arguments: { standards_template: template })
+    end
+  end
+
+  # Plans BuildingSync files whose other Buildings do not change which building BOSS models.
+  describe 'modeled building' do
+    namespace = 'http://buildingsync.net/schemas/bedes-auc/2019'
+    modeled = 'Building-Small-Office-Prototype'
+    b2_full = "<Building ID='Building-2'><OccupancyClassification>Office</OccupancyClassification>" \
+              "<Sections><Section ID='Section-B2'><SectionType>Space function</SectionType></Section></Sections></Building>"
+
+    def load_fixture(name = 'l200_ptac.xml')
+      path = File.expand_path("../../files/v2.7.0/l200_hvac/#{name}", __dir__)
+      REXML::Document.new(File.read(path), ignore_whitespace_nodes: :all)
+    end
+
+    # XPath by local name: each capitalized path step becomes *[local-name()='Step'].
+    def find(node, path) = REXML::XPath.first(node, path.gsub(/\b([A-Z][A-Za-z]+)\b(?![('])/) { "*[local-name()='#{Regexp.last_match(1)}']" })
+
+    def find_all(node, path) = REXML::XPath.match(node, path.gsub(/\b([A-Z][A-Za-z]+)\b(?![('])/) { "*[local-name()='#{Regexp.last_match(1)}']" })
+
+    define_method(:element) do |xml|
+      REXML::Document.new("<r xmlns='#{namespace}'>#{xml}</r>", ignore_whitespace_nodes: :all).root.elements.to_a.first
+    end
+
+    def add_building(doc, xml) = find(doc, '//Site/Buildings').add_element(element(xml))
+
+    def set_premises(node, inner)
+      node.elements.delete(find(node, 'LinkedPremises')) while find(node, 'LinkedPremises')
+      node.add_element(element("<LinkedPremises>#{inner}</LinkedPremises>"))
+    end
+
+    def building_link(id) = "<Building><LinkedBuildingID IDref='#{id}'/></Building>"
+
+    def section_links(*ids) = "<Section>#{ids.map { |id| "<LinkedSectionID IDref='#{id}'/>" }.join}</Section>"
+
+    # Plans as boss.rb does (plan_baseline_hvac).
+    def plan_as_boss(doc)
+      reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+      BOSS::BaselineHvacPlanner.new.plan(reader.get_hvac_systems_xml, reader.get_standard_template, building: reader.building_xml)
+    end
+
+    {
+      'an empty Building B-2 in the same Site, with the PTAC on Section-office' => lambda do |spec|
+        spec.load_fixture.tap { |doc| spec.add_building(doc, "<Building ID='B-2'/>") }
+      end,
+      'an empty Building B-2 in the same Site, with the PTAC on Section-Whole-building' => lambda do |spec|
+        spec.load_fixture.tap do |doc|
+          spec.add_building(doc, "<Building ID='B-2'/>")
+          spec.set_premises(spec.find(doc, '//HVACSystem'), spec.section_links('Section-Whole-building'))
+        end
+      end,
+      'a second Building in a second Facility' => lambda do |spec|
+        spec.load_fixture.tap do |doc|
+          spec.find(doc, '//Facilities').add_element(
+            spec.element("<Facility ID='Facility-2'><Sites><Site ID='Site-2'><Buildings>#{b2_full}</Buildings></Site></Sites></Facility>")
+          )
+        end
+      end,
+      'a heating and PTAC pair on Section-office beside an empty Building B-2' => lambda do |spec|
+        spec.load_fixture('l200_electric_baseboard_ptac.xml').tap { |doc| spec.add_building(doc, "<Building ID='B-2'/>") }
+      end,
+      'a heating delivery on the Building and its PTAC on Section-office beside an empty Building B-2' => lambda do |spec|
+        spec.load_fixture('l200_electric_baseboard_ptac.xml').tap do |doc|
+          heating, cooling = spec.find_all(doc, '//Delivery')
+          spec.set_premises(heating, spec.building_link(modeled))
+          spec.set_premises(cooling, spec.section_links('Section-office'))
+          spec.add_building(doc, "<Building ID='B-2'/>")
+        end
+      end
+    }.each do |label, build|
+      it "plans topology for #{label}" do
+        doc = build.call(self)
+        plan = plan_as_boss(doc)
+
+        expect(plan.status).to eq(:topology), plan.messages.join("\n")
+        expect(plan.steps.first[:arguments][:zone_scope]).to eq('all_model_zones')
+      end
     end
   end
 
@@ -571,17 +700,17 @@ RSpec.describe BOSS::BaselineHvacPlanner do
   it 'plans the existing system when an unmappable proposed HVACSystem is excluded' do
     path = File.expand_path('../../files/v2.7.0/example-smalloffice-level2.xml', __dir__)
     doc = REXML::Document.new(File.read(path), ignore_whitespace_nodes: :all)
-    hvac_systems = REXML::XPath.first(doc, "//*[local-name()='HVACSystems']")
-    prefix = hvac_systems.prefix.empty? ? '' : "#{hvac_systems.prefix}:"
-    hvac_systems.add_element("#{prefix}HVACSystem", 'ID' => 'Proposed-HVAC')
-    measure = hvac_systems.parent.parent.add_element("#{prefix}Measures").add_element("#{prefix}Measure", 'ID' => 'M-1')
+    systems = REXML::XPath.first(doc, "//*[local-name()='HVACSystems']")
+    prefix = systems.prefix.empty? ? '' : "#{systems.prefix}:"
+    systems.add_element("#{prefix}HVACSystem", 'ID' => 'Proposed-HVAC')
+    measure = systems.parent.parent.add_element("#{prefix}Measures").add_element("#{prefix}Measure", 'ID' => 'M-1')
     ["#{prefix}TypeOfMeasure", "#{prefix}Replacements", "#{prefix}Replacement"]
       .reduce(measure) { |parent, name| parent.add_element(name) }
       .add_element("#{prefix}AlternativeSystemReplacement", 'IDref' => 'Proposed-HVAC')
 
-    expect(described_class.new.plan(hvac_systems, 'DOE Ref 1980-2004').status).to eq(:fallback)
-    plan = described_class.new.plan(hvac_systems, 'DOE Ref 1980-2004',
-                                    exclude_system_ids: described_class.proposed_system_ids(hvac_systems))
+    expect(described_class.new.plan(systems, 'DOE Ref 1980-2004').status).to eq(:fallback)
+    plan = described_class.new.plan(systems, 'DOE Ref 1980-2004',
+                                    exclude_system_ids: described_class.proposed_system_ids(systems))
     expect(plan.status).to eq(:topology), plan.messages.join("\n")
     expect(plan.steps.first[:arguments]).to include(topology_measure: 'hvac_packaged_rooftop_heat_pump', operation: 'create')
   end

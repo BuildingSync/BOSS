@@ -12,14 +12,88 @@ module BOSS
   # Normalizes LinkedPremises references, so the selector's pairing and the planner's merge read
   # the same scope. Premises are [{ type: 'Section', id: 'Section-1' }, ...].
   #
-  # This is the single seam for premises scope: the modeled-building helper (fix-plan item 4) that
-  # replaces the document-wide //Building lookups below goes here, not into its callers.
+  # This is the single seam for premises scope: the modeled-building helper (ModeledBuilding,
+  # modeled_building) lives here, and callers pass its result along rather than looking up Buildings.
   module PremisesScope
     # Premise types that cover a whole building (as HvacTargetBinder::WHOLE_BUILDING_PREMISES binds them).
     WHOLE_BUILDING_TYPES = ['Building', 'Site', 'Facility'].freeze
 
+    # The Building BOSS models. This mirrors BuildingSyncReader#initialize (buildingsync_reader.rb:27-29),
+    # which takes the first match at each level; local names, so prefixed documents match too.
+    MODELED_BUILDING_PATH = "/*[local-name()='BuildingSync']/*[local-name()='Facilities']/*[local-name()='Facility'][1]" \
+                            "/*[local-name()='Sites']/*[local-name()='Site'][1]/*[local-name()='Buildings']/*[local-name()='Building'][1]"
+    MODELED_BUILDING_TEXT = 'the first Building in the first Site of the first Facility'
+
+    # The building BOSS models, with the IDs premises checks need. Arrays are frozen.
+    # Every Building element counts toward a Site's or Facility's building count, including empty ones
+    # and ones without an ID.
+    ModeledBuilding = Struct.new(:element, :id, :site_id, :facility_id, :section_ids,
+                                 :site_building_ids, :facility_building_ids, keyword_init: true) do
+      # @param element [REXML::Element, nil] a Building element
+      # @return [ModeledBuilding, nil] nil for nil, or for a Building without an ID
+      def self.from(element)
+        return nil if element.nil?
+
+        id = element.attributes['ID']
+        return nil if id.nil? || id.empty?
+
+        site = REXML::XPath.first(element, "ancestor::*[local-name()='Site'][1]")
+        facility = REXML::XPath.first(element, "ancestor::*[local-name()='Facility'][1]")
+        building_ids = lambda do |parent, path|
+          parent ? REXML::XPath.match(parent, path).map { |building| building.attributes['ID'] }.freeze : [].freeze
+        end
+        new(element:, id:,
+            site_id: site&.attributes&.[]('ID'),
+            facility_id: facility&.attributes&.[]('ID'),
+            section_ids: REXML::XPath.match(element, "*[local-name()='Sections']/*[local-name()='Section'][@ID]")
+                                     .map { |section| section.attributes['ID'] }.freeze,
+            site_building_ids: building_ids.call(site, "*[local-name()='Buildings']/*[local-name()='Building']"),
+            facility_building_ids: building_ids.call(facility, "*[local-name()='Sites']/*[local-name()='Site']" \
+                                                               "/*[local-name()='Buildings']/*[local-name()='Building']"))
+      end
+
+      # @param value [ModeledBuilding, REXML::Element, nil]
+      # @return [ModeledBuilding, nil]
+      # @raise [ArgumentError] for any other value
+      def self.coerce(value)
+        case value
+        when nil, ModeledBuilding then value
+        when REXML::Element then from(value)
+        else
+          raise ArgumentError, "building: expects a PremisesScope::ModeledBuilding, a Building REXML::Element or nil, got #{value.class}"
+        end
+      end
+
+      def premise = { type: 'Building', id: }
+
+      # Whether the premise is this building as a whole: its Building, or a Site or Facility that holds
+      # only this building.
+      def covers?(premise)
+        case premise[:type]
+        when 'Building' then premise[:id] == id
+        when 'Site' then !site_id.nil? && premise[:id] == site_id && site_building_ids.length == 1
+        when 'Facility' then !facility_id.nil? && premise[:id] == facility_id && facility_building_ids.length == 1
+        else false
+        end
+      end
+
+      def section?(premise) = premise[:type] == 'Section' && section_ids.include?(premise[:id])
+    end
+
+    # @param node [REXML::Document, REXML::Element, nil] any node of the BuildingSync document
+    # @return [ModeledBuilding, nil] the building BOSS models (MODELED_BUILDING_PATH)
+    def self.modeled_building(node)
+      return nil if node.nil?
+
+      doc = node.is_a?(REXML::Document) ? node : node.document
+      return nil if doc.nil?
+
+      ModeledBuilding.from(REXML::XPath.first(doc, MODELED_BUILDING_PATH))
+    end
+
+    # @param building [ModeledBuilding, nil] the modeled building; nil means none
     # @return [Array<Hash>] premises, or one Building premise when Section links cover the building
-    def self.normalize(premises, document)
+    def self.normalize(premises, document, building: modeled_building(document))
       linked_buildings = premises.select { |premise| premise[:type] == 'Building' }
       if linked_buildings.length == 1 && premises.length > 1
         # A Building link already covers that building's Sections.
@@ -29,20 +103,17 @@ module BOSS
         others = premises - linked_buildings
         return linked_buildings if others.all? { |premise| premise[:type] == 'Section' && section_ids.include?(premise[:id]) }
       end
-      building_id = covered_building_id(premises, document)
+      building_id = covered_building_id(premises, document, building:)
       building_id ? [{ type: 'Building', id: building_id }] : premises
     end
 
-    # @return [String, nil] the building ID when every premise is a Section of the one
-    #   building and they include its 'Whole building' section or all of its other
-    #   non-empty sections
-    def self.covered_building_id(premises, document)
-      return nil if premises.empty? || !premises.all? { |premise| premise[:type] == 'Section' }
+    # @param building [ModeledBuilding, nil] the modeled building; nil means none
+    # @return [String, nil] the modeled building's ID when every premise is a Section of it and they
+    #   include its 'Whole building' section or all of its other non-empty sections
+    def self.covered_building_id(premises, document, building: modeled_building(document))
+      return nil if building.nil? || premises.empty? || !premises.all? { |premise| premise[:type] == 'Section' }
 
-      buildings = REXML::XPath.match(document, "//*[local-name()='Building'][@ID]")
-      return nil if buildings.length != 1
-
-      sections = REXML::XPath.match(buildings.first, "*[local-name()='Sections']/*[local-name()='Section'][@ID]")
+      sections = REXML::XPath.match(building.element, "*[local-name()='Sections']/*[local-name()='Section'][@ID]")
       section_ids = sections.map { |section| section.attributes['ID'] }
       linked = premises.map { |premise| premise[:id] }
       return nil if !(linked - section_ids).empty?
@@ -54,15 +125,16 @@ module BOSS
       parts_linked = !parts.empty? && parts.all? do |section|
         section.elements.empty? || linked.include?(section.attributes['ID'])
       end
-      whole_linked || parts_linked ? buildings.first.attributes['ID'] : nil
+      whole_linked || parts_linked ? building.id : nil
     end
 
     # Normalized premises in a stable order, for comparing two scopes; nil when there are none.
+    # @param building [ModeledBuilding, nil] the modeled building; nil means none
     # @return [Array<Hash>, nil]
-    def self.key(premises, document)
+    def self.key(premises, document, building: modeled_building(document))
       return nil if premises.empty?
 
-      normalize(premises.uniq, document).sort_by { |premise| [premise[:type], premise[:id]] }
+      normalize(premises.uniq, document, building:).sort_by { |premise| [premise[:type], premise[:id]] }
     end
 
     # A 'Whole building' Section covers the whole building, not a part of it.
