@@ -145,7 +145,8 @@ class OSWArgPopulator
     BOSS.BOSS_logger.info("")
   end
 
-  def self.populate_create_typical_building_from_model_args(osw, bsync_reader, add_hvac: true)
+  # add_hvac_reason, when given, follows add_hvac's value in the log (why it has that value).
+  def self.populate_create_typical_building_from_model_args(osw, bsync_reader, add_hvac: true, add_hvac_reason: nil)
     BOSS.BOSS_logger.info("+++++ populating measure create_typical_building_from_model +++++++++++++++")
     set_measure_argument = step_argument_setter(osw, "create_typical_building_from_model")
 
@@ -190,7 +191,7 @@ class OSWArgPopulator
     # add_thermostat
     # add_hvac
     BOSS.BOSS_logger.info("|\t- setting arg 'add_hvac'...")
-    BOSS.BOSS_logger.info("|\t  set to '#{add_hvac}'")
+    BOSS.BOSS_logger.info("|\t  set to '#{add_hvac}'#{" (#{add_hvac_reason})" if add_hvac_reason}")
     set_measure_argument.call("add_hvac", add_hvac)
     # add_refrigeration
     # modify_wkdy_op_hrs
@@ -293,11 +294,18 @@ class OSWArgPopulator
   end
 
   def self.populate_replace_baseline_windows_args(osw, bsync_reader)
+    BOSS.BOSS_logger.info(BOSS.banner('populating measure replace_baseline_windows'))
     set_measure_argument = step_argument_setter(osw, "replace_baseline_windows")
 
     # skip if no window_data
+    BOSS.BOSS_logger.info("|\t- gathering measure requirements...")
+    BOSS.BOSS_logger.info("|\t|\t- getting window data...")
     window_data = bsync_reader.get_window_data
     if window_data.nil?
+      BOSS.BOSS_logger.info("|\t|\t  window data: none usable")
+      BOSS.BOSS_logger.info("|\t  measure requirements unmet. Skippping.")
+      BOSS.BOSS_logger.info('+++++++++++++++++++++++++++++++++++ skipped. ++++++++++++++++++++++++++++++++++++++++')
+      BOSS.BOSS_logger.info('')
       set_measure_argument.call("__SKIP__", true)
       return
     end
@@ -306,11 +314,31 @@ class OSWArgPopulator
     # Add args
     # -  __SKIP__
     set_measure_argument.call("__SKIP__", false)
-    set_measure_argument.call("window_pane_type", window_pane_type)
-    set_measure_argument.call("u_value_ip", fenestration_u_factor)
-    set_measure_argument.call("shgc", solar_heat_gain_coefficient)
-    set_measure_argument.call("vlt", visible_transmittance)
+    { 'window_pane_type' => window_pane_type, 'u_value_ip' => fenestration_u_factor,
+      'shgc' => solar_heat_gain_coefficient, 'vlt' => visible_transmittance }.each do |name, value|
+      BOSS.BOSS_logger.info("|\t- setting arg '#{name}'...")
+      BOSS.BOSS_logger.info("|\t  set to #{value}")
+      set_measure_argument.call(name, value)
+    end
 
+    BOSS.BOSS_logger.info('++++++++++++++++++++++++++++++++++ populated. +++++++++++++++++++++++++++++++++++++++')
+    BOSS.BOSS_logger.info('')
+  end
+
+  # Appends one step of a :topology baseline HVAC plan (BaselineHvacPlanner) and logs it like the
+  # other populate blocks. The banner names the topology measure an apply_hvac_topology_to_zone_scope
+  # step calls.
+  def self.populate_planned_hvac_step(osw, step)
+    topology_measure = step.dig(:arguments, :topology_measure)
+    name = [step[:measure_dir_name], ("(#{topology_measure})" if topology_measure)].compact.join(' ')
+    BOSS.BOSS_logger.info(BOSS.banner("populating measure #{name}"))
+    append_step(osw, step)
+    (step[:arguments] || {}).each do |key, value|
+      BOSS.BOSS_logger.info("|\t- setting arg '#{key}'...")
+      BOSS.BOSS_logger.info("|\t  set to #{value}")
+    end
+    BOSS.BOSS_logger.info('++++++++++++++++++++++++++++++++++ populated. +++++++++++++++++++++++++++++++++++++++')
+    BOSS.BOSS_logger.info('')
   end
 
   def self.populate_openstudio_results_args(osw, bsync_reader)

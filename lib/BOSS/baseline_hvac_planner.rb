@@ -7,6 +7,7 @@
 # *******************************************************************************
 
 require 'rexml/document'
+require 'BOSS/boss_logger'
 require 'BOSS/hvac_configuration_matcher'
 require 'BOSS/hvac_step_builder'
 require 'BOSS/premises_scope'
@@ -20,6 +21,9 @@ module BOSS
   # are private methods: check_inputs, match, exclude_proposed, collect_notes, check_matches, group,
   # check_compatibility, build_steps and add_sizing_and_recovery. A stage that finds a reason to
   # fall back ends the plan there (fall_back!).
+  # Logging: #plan logs one planning block to BOSS.BOSS_logger in the populate-block style of
+  #   osw_arg_populator.rb, one '- <stage>...' line per stage, the matched records and notes, and any
+  #   fallback reasons. The matcher and step builder do not log.
   # In: the facility HVACSystems element, the standards template, the HVACSystem IDs to leave out
   #   (proposed systems), and the modeled building (PremisesScope).
   # Out: a Plan. :topology carries the ordered OSW steps (one per configuration, then sizing and any
@@ -104,8 +108,9 @@ module BOSS
     def plan(hvac_systems, standards_template, operation: 'create', include_system_ids: nil, exclude_system_ids: [],
              building: PremisesScope.modeled_building(hvac_systems))
       building = PremisesScope::ModeledBuilding.coerce(building)
+      @log = []
       # Each stage returns its result, or ends the plan with fall_back! (thrown to this catch).
-      catch(:fallback) do
+      plan = catch(:fallback) do
         check_inputs(hvac_systems, standards_template)
         results = exclude_proposed(match(hvac_systems, building), include_system_ids, exclude_system_ids)
         notes = collect_notes(results)
@@ -117,6 +122,8 @@ module BOSS
         Plan.new(status: :topology, steps:, messages: [],
                  notes: kitchen_dining_notes(notes, groups.recovery, groups.conditioning.first))
       end
+      log_plan(plan)
+      plan
     end
 
     # @return [Array<String>] HVACSystem IDs that measures name as alternatives or modified systems
@@ -146,11 +153,19 @@ module BOSS
 
     # Stage: the facility has HVACSystems and the template is one the split HVAC measures support.
     def check_inputs(hvac_systems, standards_template)
-      fall_back!(['No HVACSystems in the facility.']) if hvac_systems.nil?
-      return if HvacStepBuilder::STANDARDS_TEMPLATES.include?(standards_template)
+      log_stage('checking inputs')
+      fall_back!(['No HVACSystems in the facility.'], level: :info) if hvac_systems.nil?
+      count = self.class._system_ids(hvac_systems).length
+      systems = "#{count} HVACSystem#{'s' if count != 1}"
+      if HvacStepBuilder::STANDARDS_TEMPLATES.include?(standards_template)
+        log_detail("#{systems}; template #{standards_template} (supported)")
+        return
+      end
 
+      log_detail(systems)
       fall_back!(["Template '#{standards_template}' is not supported by the split HVAC measures " \
-                  "(#{HvacStepBuilder::STANDARDS_TEMPLATES.join(', ')})."])
+                  "(#{HvacStepBuilder::STANDARDS_TEMPLATES.join(', ')})."],
+                 level: detailed_records?(hvac_systems) ? :warn : :info)
     end
 
     # Stage: step 1, one Result per Delivery and per OtherHVACSystem.
@@ -159,12 +174,18 @@ module BOSS
     # Stage: leave out the results of proposed systems (exclude_system_ids) and, when
     # include_system_ids is given, of every HVACSystem not in it.
     def exclude_proposed(results, include_system_ids, exclude_system_ids)
-      results = results.select do |result|
+      log_stage('excluding proposed systems')
+      kept = results.select do |result|
         (include_system_ids.nil? || include_system_ids.include?(result.hvac_system_id)) &&
           !exclude_system_ids.include?(result.hvac_system_id)
       end
-      fall_back!(['No HVACSystem records.']) if results.empty?
-      results
+      excluded = results.map(&:hvac_system_id).uniq - kept.map(&:hvac_system_id)
+      log_detail('none') if excluded.empty?
+      excluded.each do |id|
+        log_detail("excluded #{id}#{' (not in include_system_ids)' unless exclude_system_ids.include?(id)}")
+      end
+      fall_back!(['No HVACSystem records.'], level: :info) if kept.empty?
+      kept
     end
 
     # Stage: the results worth reporting on either path: non-blocking records, and matches that carry
@@ -173,11 +194,19 @@ module BOSS
       results.select { |result| !result.blocking? || (result.status == :match && (result.basis || !result.messages.empty?)) }
     end
 
-    # Stage: no result blocks the plan.
+    # Stage: no result blocks the plan. Logged as the matching stage: the matcher ran before
+    # exclude_proposed, but the log lists only the records that remain, then the notes.
     # @return [Array<Result>] the matches
     def check_matches(results, notes)
+      log_stage('matching HVAC records')
+      results.each { |result| log_record(result) }
+      @log << :notes
       blocking = results.select { |result| result.status != :match && result.blocking? }
-      fall_back!(blocking.map { |result| describe(result, result.status, result.messages) }, notes) if !blocking.empty?
+      if !blocking.empty?
+        # Only family-level data is an L100 file by design, not a problem (fix plan D4 logging).
+        level = results.all? { |result| family_level?(result) } ? :info : :warn
+        fall_back!(blocking.map { |result| describe(result, result.status, result.messages) }, notes, level:)
+      end
       results.select { |result| result.status == :match }
     end
 
@@ -189,12 +218,14 @@ module BOSS
                       .map { |members| merge(members, document, building) }
       ventilation, conditioning = groups.partition { |result| VENTILATION_MEASURES.include?(result.measure) }
       recovery_scope = recovery.empty? ? nil : merge(recovery, document, building)
+      log_groups(conditioning, ventilation, recovery_scope)
       Groups.new(grouped:, conditioning:, ventilation:, recovery:, recovery_scope:)
     end
 
     # Stage: whole-building premises are the modeled building, the configurations fit the zone scope,
     # and recovery fits its host. Every problem is reported together.
     def check_compatibility(groups, matches, document, building, notes)
+      log_stage('checking compatibility')
       conditioning = groups.conditioning
       ventilation = groups.ventilation
       recovery = groups.recovery
@@ -218,21 +249,27 @@ module BOSS
         problems += recovery_problems(groups.recovery_scope, recovery, groups.grouped, conditioning, ventilation, building)
       end
       fall_back!(problems, notes) if !problems.empty?
+      log_detail('ok')
     end
 
     # Stage: step 2, one OSW step per configuration (conditioning first; ventilation always creates).
     def build_steps(groups, operation, standards_template, notes)
+      log_stage('building steps')
       bindings = groups.conditioning.map { |result| [result, @step_builder.build(result, operation:, standards_template:)] } +
                  groups.ventilation.map { |result| [result, @step_builder.build(result, operation: 'create', standards_template:)] }
       unbound = bindings.reject { |_, binding| binding.status == :bound }
       if !unbound.empty?
         fall_back!(unbound.map { |result, binding| describe(result, binding.status, binding.messages) }, notes)
       end
-      bindings.map { |_, binding| binding.step }
+      steps = bindings.map { |_, binding| binding.step }
+      steps.each { |step| log_step(step) }
+      steps
     end
 
     # Stage: the sizing step, then ComStock recovery and the HRV retune when recovery was audited.
     def add_sizing_and_recovery(steps, recovery, standards_template)
+      log_stage('adding sizing and recovery')
+      count = steps.length
       steps += [{ measure_dir_name: SIZING_MEASURE, arguments: { standards_template: } }]
       # ComStock's guard always triggers its own sizing run here, because nothing in this chain
       # hard-sets ControllerOutdoorAir max OA. That run comes after the sizing step and before ComStock
@@ -241,12 +278,74 @@ module BOSS
       # recovery_problems guarantees every air loop is an audited-recovery host loop, so HRV_STEP's
       # '*' retunes the 90.1 code exchangers on those loops too, on purpose.
       steps << HRV_STEP if recovery.any? { |r| r.measure_arguments['ventilation_type'] == HRV_TYPE }
+      steps.drop(count).each { |step| log_step(step) }
+      log_detail("#{steps.length} steps")
       steps
     end
 
-    # Ends #plan with a fallback Plan.
-    def fall_back!(messages, notes = [])
+    # Ends #plan with a fallback Plan, logging each reason as a detail line of the current stage.
+    # level: the fix plan's suggested default (D4 logging, open question "level"): :info when the file
+    # has no detailed HVAC records (no HVACSystems, or only family-level data), :warn when detailed
+    # records exist but fail a check, since that is when someone expected detailed HVAC.
+    def fall_back!(messages, notes = [], level: :warn)
+      messages.each { |message| log_detail(message, level) }
       throw :fallback, fallback(messages, notes)
+    end
+
+    # A system-level missing_input: the HVACSystem has no Delivery or OtherHVACSystem records, so the
+    # file carries at most family-level data for it (HvacConfigurationMatcher#_select_system).
+    def family_level?(result)
+      result.status == :missing_input && result.record_ids == [result.hvac_system_id]
+    end
+
+    def detailed_records?(hvac_systems)
+      ['HVACSystem/HeatingAndCoolingSystems/Deliveries/Delivery', 'HVACSystem/OtherHVACSystems/OtherHVACSystem'].any? do |path|
+        !HvacConfigurationMatcher::Context.nodes(hvac_systems, path).empty?
+      end
+    end
+
+    # The planning block is collected while the stages run and logged once the plan is known, so the
+    # notes (final after kitchen_dining_notes) print in the matching stage where :notes was recorded.
+    def log_stage(name) = @log << [:info, "|\t- #{name}..."]
+    def log_detail(text, level = :info) = @log << [level, "|\t  #{text}"]
+    def log_item(text) = @log << [:info, "|\t|\t- #{text}"]
+
+    def log_record(result)
+      kind = [result.status, result.basis, ('non-blocking' if !result.blocking?)].compact.join(', ')
+      what = result.status == :match ? "#{result.configuration} -> #{result.measure}" : result.configuration
+      ids = Array(result.record_ids)
+      label = [[], [result.hvac_system_id]].include?(ids) ? result.hvac_system_id : "#{ids.join(', ')} (#{result.hvac_system_id})"
+      log_item("#{label}: #{[what, "(#{kind})"].compact.join(' ')}")
+    end
+
+    def log_groups(conditioning, ventilation, recovery_scope)
+      log_stage('grouping configurations')
+      log_detail("#{conditioning.length} conditioning, #{ventilation.length} ventilation" \
+                 "#{', 1 recovery' if recovery_scope}")
+      conditioning.each { |result| log_item("conditioning: #{result.configuration} -> #{result.measure}") }
+      ventilation.each { |result| log_item("ventilation: #{result.configuration} -> #{result.measure}") }
+      log_item("recovery: #{recovery_scope.configuration} -> #{recovery_scope.measure}") if recovery_scope
+    end
+
+    def log_step(step)
+      arguments = step[:arguments]
+      topology = arguments[:topology_measure] && " (#{arguments[:topology_measure]})"
+      scope = [arguments[:operation], arguments[:zone_scope]].compact
+      log_item("#{step[:measure_dir_name]}#{topology}#{": #{scope.join(', ')}" if !scope.empty?}")
+    end
+
+    def log_plan(plan)
+      logger = BOSS.BOSS_logger
+      logger.info(BOSS.banner('planning baseline HVAC'))
+      @log.each do |entry|
+        if entry == :notes
+          plan.note_entries.each { |note| logger.send(note[:level], "|\t  note: #{note[:text]}") }
+        else
+          logger.send(*entry)
+        end
+      end
+      logger.info(BOSS.banner(plan.topology? ? 'planned: detailed HVAC (topology).' : 'planned: create_typical HVAC (fallback).'))
+      logger.info('')
     end
 
     # Only the central furnace variant of TERMINAL_COOLING_MEASURE builds an air loop, and it serves

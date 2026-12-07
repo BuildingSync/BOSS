@@ -90,14 +90,14 @@ flowchart TD
   CO -- "no: replace on hvac_heating_with_terminal_cooling<br/>not_mappable (not reached from write_baseline_osw,<br/>which uses create)" --> FB
 
   STEP --> SIZE["Planner add_sizing_and_recovery:<br/>steps: conditioning → ventilation →<br/>apply_standard_hvac_sizing_and_efficiency(template)<br/>→ ComStock recovery (audited recovery only)<br/>→ modify_existing_heat_recovery latent 0<br/>(audited HRV only)"]
-  SIZE --> TOPO["Plan = :topology"]
+  SIZE --> TOPO["Plan = :topology<br/>(planner logs the planning block)"]
 
-  TOPO --> OSW1["OSWArgPopulator:<br/>create_typical_building_from_model add_hvac = false<br/>append_step + set_step_argument (per step, no name collision)"]
+  TOPO --> OSW1["OSWArgPopulator:<br/>create_typical_building_from_model add_hvac = false<br/>populate_planned_hvac_step: append_step and<br/>one populate block per planned step"]
   OSW1 --> DIRS1["measure_paths include scenario_only repos<br/>(buildingsync-measures-gem from vendor/external_measures)"]
 
-  FB["Plan = :fallback with reasons"] --> REQ{"require_l200?"}
+  FB["Plan = :fallback with reasons<br/>(planner logs the planning block, reasons inside)"] --> REQ{"require_l200?"}
   REQ -- yes --> RAISE(["raise: L200 HVAC topology required but the<br/>baseline would fall back: reasons<br/>(no in.osw, no report)"])
-  REQ -- no --> OSW2["create_typical_building_from_model add_hvac = true<br/>log warning per reason:<br/>'Keeping create_typical_building_from_model HVAC: …'"]
+  REQ -- no --> OSW2["create_typical_building_from_model add_hvac = true<br/>(reasons are in the planning block)"]
   OSW2 --> DIRS2["measure_paths exclude scenario_only repos<br/>(buildingsync-measures-gem not required)"]
 
   DIRS1 --> WRITE["Write baseline/in.osw"]

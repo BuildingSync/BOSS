@@ -115,19 +115,11 @@ module BOSS
       OSWArgPopulator::populate_change_building_location_args(baseline_osw, bsync_reader)
 
       OSWArgPopulator::populate_create_bar_from_building_type_ratios_args(baseline_osw, bsync_reader)
+      # The planner has logged the planning block: the fallback reasons and the notes are there.
+      add_hvac_reason = hvac_plan.topology? ? 'HVAC from detailed records; see planning block' : 'fallback; see planning block'
       OSWArgPopulator::populate_create_typical_building_from_model_args(baseline_osw, bsync_reader,
-                                                                        add_hvac: !hvac_plan.topology?)
-      if hvac_plan.topology?
-        hvac_plan.steps.each { |step| OSWArgPopulator.append_step(baseline_osw, step) }
-      else
-        hvac_plan.messages.each do |message|
-          BOSS.BOSS_logger.warn("BOSS.Boss: Keeping create_typical_building_from_model HVAC: #{message}")
-        end
-      end
-      # Interim note logging; D4 moves this into the planning log block.
-      hvac_plan.note_entries.each do |note|
-        BOSS.BOSS_logger.send(note[:level], "BOSS.Boss: HVAC note: #{note[:text]}")
-      end
+                                                                        add_hvac: !hvac_plan.topology?, add_hvac_reason:)
+      hvac_plan.steps.each { |step| OSWArgPopulator.populate_planned_hvac_step(baseline_osw, step) } if hvac_plan.topology?
 
       OSWArgPopulator::populate_set_lighting_loads_by_LPD_args(baseline_osw, bsync_reader)
       OSWArgPopulator::populate_set_electric_equipment_loads_by_epd_args(baseline_osw, bsync_reader)

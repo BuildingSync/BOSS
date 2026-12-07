@@ -19,3 +19,16 @@ module BOSS
     end
   # end
 end
+
+module BOSS
+  # Width of the populate banners in osw_arg_populator.rb.
+  BANNER_WIDTH = 85
+
+  # A '+' banner around text, padded to BANNER_WIDTH like the populate banners.
+  def self.banner(text)
+    inner = " #{text} "
+    left = [(BANNER_WIDTH - inner.length) / 2, 5].max
+    right = [BANNER_WIDTH - left - inner.length, 5].max
+    ('+' * left) + inner + ('+' * right)
+  end
+end

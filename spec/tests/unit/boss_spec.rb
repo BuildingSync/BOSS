@@ -5,6 +5,8 @@
 # *******************************************************************************
 
 require 'tmpdir'
+require 'stringio'
+require 'logger'
 require 'fileutils'
 require 'json'
 require 'BOSS/constants'
@@ -362,6 +364,81 @@ RSpec.describe BOSS::Boss do
     it 'does not load scenario planning code' do
       expect(defined?(BOSS::ScenarioHvacPlanner)).to be_nil
       expect(defined?(BOSS::ScenarioMeasureMapper)).to be_nil
+    end
+  end
+
+  # Fix plan D4 logging: one planning block from the planner, then one populate block per step.
+  describe '.build_baseline_osw baseline HVAC log' do
+    let(:log) { StringIO.new }
+
+    # Builds the OSW with BOSS.BOSS_logger swapped for a StringIO logger.
+    # @return [Array<String>] "<severity letter> <message>" per log line
+    def logged_lines(reader)
+      logger = Logger.new(log)
+      logger.formatter = proc { |severity, _time, _progname, message| "#{severity[0]} #{message}\n" }
+      allow(BOSS).to receive(:BOSS_logger).and_return(logger)
+      described_class.send(:build_baseline_osw, reader)
+      log.string.lines.map(&:chomp)
+    end
+
+    def index_of(lines, text) = lines.index { |line| line.include?(text) }
+
+    it 'logs the planning block, the note and one populate block per HVAC step for a topology plan' do
+      reader = build_reader('Example_ASHRAE_L2_Report_l200_erv.xml')
+      steps = described_class.send(:plan_baseline_hvac, reader).steps
+      names = steps.flat_map { |step| [step[:measure_dir_name], step.dig(:arguments, :topology_measure)] }.compact
+      stub_measure_dirs(local: [LOCAL_MEASURES_DIR], external: [external_measure_dir], discovered: [gem_measure_dir],
+                        scenario_only: [fake_measure_root(*names)])
+      lines = logged_lines(reader)
+
+      planning = index_of(lines, ' planning baseline HVAC ')
+      planned = index_of(lines, ' planned: detailed HVAC (topology). ')
+      expect(lines[planning]).to start_with('I +++++').and end_with('+++++')
+      expect(lines[planning + 1, 2]).to eq ["I |\t- checking inputs...", "I |\t  1 HVACSystem; template 90.1-2019 (supported)"]
+      block = lines[planning..planned]
+      expect(block).to include("I |\t- excluding proposed systems...", "I |\t- matching HVAC records...",
+                               "I |\t- grouping configurations...", "I |\t- checking compatibility...",
+                               "I |\t- building steps...", "I |\t- adding sizing and recovery...")
+      expect(block).to include(a_string_matching(/\AI \|\t\|\t- Delivery-45022120.* -> hvac_packaged_rooftop_heat_pump \(match\)\z/))
+      # A :policy note logs at WARN inside the matching stage.
+      note = block.index { |line| line.start_with?("W |\t  note: Exhaust air heat / energy recovery (match, policy; ") }
+      expect(note).to be_between(block.index("I |\t- matching HVAC records..."), block.index("I |\t- grouping configurations..."))
+      expect(lines[planned + 1]).to eq 'I '
+      expect(planned).to be < index_of(lines, 'populating measure set_run_period')
+
+      typical = index_of(lines, 'populating measure create_typical_building_from_model')
+      expect(lines[typical..]).to include("I |\t  set to 'false' (HVAC from detailed records; see planning block)")
+      banners = steps.map do |step|
+        topology = step.dig(:arguments, :topology_measure)
+        index_of(lines, "populating measure #{step[:measure_dir_name]}#{" (#{topology})" if topology} ")
+      end
+      expect(banners).to all(be > typical)
+      expect(banners).to eq banners.sort
+      expect(banners.last).to be < index_of(lines, 'populating measure SetLightingLoadsByLPD')
+      conditioning = lines[banners.first..]
+      expect(conditioning[0]).to include('populating measure apply_hvac_topology_to_zone_scope (hvac_packaged_rooftop_heat_pump)')
+      expect(conditioning[1, 2]).to eq ["I |\t- setting arg 'topology_measure'...", "I |\t  set to hvac_packaged_rooftop_heat_pump"]
+      expect(lines[banners[1]]).to include('populating measure apply_standard_hvac_sizing_and_efficiency')
+      expect(lines.grep(/BOSS\.Boss:/)).to be_empty
+    end
+
+    it 'logs the fallback reason inside the planning block at INFO for family-level data' do
+      stub_measure_dirs(local: [LOCAL_MEASURES_DIR], external: [external_measure_dir], discovered: [gem_measure_dir])
+      lines = logged_lines(build_reader('all_measures_applied_example.xml'))
+
+      planning = index_of(lines, ' planning baseline HVAC ')
+      planned = index_of(lines, ' planned: create_typical HVAC (fallback). ')
+      expect(lines[planning..planned]).to include(
+        "I |\t- matching HVAC records...",
+        "I |\t|\t- HVACSystem-1: (missing_input)",
+        "I |\t  HVACSystem-1 (missing_input): Only family-level data (Packaged Rooftop Air Conditioner); " \
+        'detailed records are required to select a topology.'
+      )
+      expect(planned).to be < index_of(lines, 'populating measure set_run_period')
+      typical = index_of(lines, 'populating measure create_typical_building_from_model')
+      expect(lines[typical..]).to include("I |\t  set to 'true' (fallback; see planning block)")
+      expect(index_of(lines, 'populating measure apply_')).to be_nil
+      expect(lines.grep(/\AW |BOSS\.Boss:/)).to be_empty
     end
   end
 

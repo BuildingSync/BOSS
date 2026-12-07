@@ -98,7 +98,9 @@ BOSS also falls back when:
 - a system's premises cover only part of the modeled building (zones, spaces or some Sections), since the baseline binds topologies to all model zones only;
 - a system's premises name a building BOSS does not model (another Building, another Site or Facility, a Site or Facility with more than one Building, an ID not in the file, or a Section, Space or ThermalZone of another building); the reason names the HVACSystem and the linked ID, and the modeled Building when there is one.
 
-On fallback, BOSS uses the `system_type` mapping below with `add_hvac` set to `true`, and logs a warning explaining why.
+On fallback, BOSS uses the `system_type` mapping below with `add_hvac` set to `true`.
+
+The log shows the HVAC decision in a planning block, printed before the first measure's populate block in the same style. It has one line per stage (checking inputs, excluding proposed systems, matching HVAC records, grouping configurations, checking compatibility, building steps, adding sizing and recovery), each matched record, the notes, and on fallback the reasons inside the stage that stopped the plan. It ends with `planned: detailed HVAC (topology).` or `planned: create_typical HVAC (fallback).`. Policy and approximation notes are warnings, and other notes are info. Fallback reasons are info when the file has no HVACSystems or only family-level data, which is a typical-HVAC file by design, and warnings when detailed records exist but fail a check. Each planned HVAC step then gets its own populate block, after `create_typical_building_from_model`.
 
 #### Separate heating with cooling-only PTACs
 
