@@ -59,8 +59,18 @@ topology_configs = {
   'l200_hvac/l200_four_pipe_fan_coil_doas.xml' => [['hvac_four_pipe_fan_coil', 'hvac_doas'], '90.1-2013'],
   'l200_hvac/l200_vrf_doas.xml' => [['hvac_vrf', 'hvac_doas'], '90.1-2013'],
   'l200_hvac/l200_hot_water_baseboard_ptac.xml' => [['hvac_heating_with_terminal_cooling'], '90.1-2013'],
-  'l200_hvac/Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml' => [['hvac_heating_with_terminal_cooling'], 'DOE Ref Pre-1980']
+  'l200_hvac/Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml' => [['hvac_heating_with_terminal_cooling'], 'DOE Ref Pre-1980'],
+  # Added after the others so that the shards of the entries above do not change.
+  'l200_hvac/l200_electric_baseboard_ptac.xml' => [['hvac_heating_with_terminal_cooling'], '90.1-2013'],
+  'l200_hvac/l200_ptac_hot_water_coil.xml' => [['hvac_heating_with_terminal_cooling'], '90.1-2013']
 }
+
+# Final conditions that show which heating_source branch of hvac_heating_with_terminal_cooling ran.
+TOPOLOGY_CONDITIONS = {
+  'l200_hvac/l200_hot_water_baseboard_ptac.xml' => /Created hot_water_baseboard heating/,
+  'l200_hvac/l200_electric_baseboard_ptac.xml' => /Created electric_baseboard heating/,
+  'l200_hvac/l200_ptac_hot_water_coil.xml' => /Created hot_water_ptac_coil heating/
+}.freeze
 
 # The ComStock recovery example has its own assertions below. It is selected with the topology
 # examples (one list for smoke and sharding), so it runs in exactly one shard and not under BOSS_SMOKE.
@@ -126,6 +136,9 @@ RSpec.describe 'BOSS' do
         topology = steps.select { |step| step[:measure_dir_name] == 'apply_hvac_topology_to_zone_scope' }
         expect(topology.map { |step| step[:arguments][:topology_measure] }).to eq(measures)
         topology.each { |step| expect(step[:result][:step_result]).to eq 'Success' }
+        if TOPOLOGY_CONDITIONS.key?(file_name)
+          expect(topology.first[:result][:step_final_condition]).to match(TOPOLOGY_CONDITIONS[file_name])
+        end
         if file_name.start_with?('example-smalloffice-level2')
           expect(topology.first[:result][:step_final_condition])
             .to match(/Created \d+ PSZ-HP loops \(NaturalGas supplemental heat\).*#{Regexp.escape(template)}/)

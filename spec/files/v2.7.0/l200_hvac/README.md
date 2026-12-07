@@ -42,10 +42,8 @@ ruby spec/files/v2.7.0/l200_hvac/generate.rb
   it with rooftop, furnace, or VAV configurations.
 
 After adding an example, consider adding it to `topology_configs` in
-`spec/tests/integration/write_and_run_osws_spec.rb`; each entry adds a full simulation. Of the
-three `hvac_heating_with_terminal_cooling` fixtures, only `l200_hot_water_baseboard_ptac.xml` is
-simulated there, since it covers the boiler loop, the baseboards and the PTACs. The NYC file is
-simulated with DOE Ref Pre-1980.
+`spec/tests/integration/write_and_run_osws_spec.rb`; each entry adds a full simulation. Every
+fixture here is simulated there; the NYC file uses DOE Ref Pre-1980.
 
 ## Coverage
 
