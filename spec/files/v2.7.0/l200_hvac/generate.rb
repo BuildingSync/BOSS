@@ -3,6 +3,7 @@
 # Generates L200 baseline HVAC examples that BaselineHvacPlanner resolves to a topology plan
 # (no fallback). Each example is example-smalloffice-level2-built-2012.xml with its HVACSystem
 # replaced by one supported configuration; the HVACSystem keeps the original LinkedPremises.
+# An example can also override the building's name, occupancy and floor areas (see BUILDINGS).
 # Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml (central furnace + cooling-only PTAC)
 # is hand-written, not generated.
 #
@@ -90,13 +91,22 @@ CONDITIONING = {
                                   cooling: dx('Packaged terminal air conditioner (PTAC)'), plants: BOILER }
 }.freeze
 
-# example name => [conditioning, VentilationType or nil]. The planner adds ventilation only to
-# configurations that build no air loop (Result#air_loop nil), so not to rooftop, furnace or VAV ones.
+# Building overrides. :name replaces the PremisesName, :occupancy every OccupancyClassification
+# and OriginalOccupancyClassification (building and section), and :floor_area every FloorAreaValue.
+BUILDINGS = {
+  'primary_school' => { name: 'Prototype Primary School in Denver', occupancy: 'Education-Primary',
+                        floor_area: '20000.000000' }
+}.freeze
+
+# example name => [conditioning, VentilationType or nil, BUILDINGS key or nil]. The planner adds
+# ventilation only to configurations that build no air loop (Result#air_loop nil), so not to
+# rooftop, furnace or VAV ones.
 EXAMPLES = CONDITIONING.keys.to_h { |name| [name, [name, nil]] }.merge(
   'ptac_ventilation_only' => ['ptac', 'Supply only'],
   'pthp_doas' => ['pthp', 'Dedicated outdoor air system'],
   'four_pipe_fan_coil_doas' => ['four_pipe_fan_coil', 'Dedicated outdoor air system'],
-  'vrf_doas' => ['vrf', 'Dedicated outdoor air system']
+  'vrf_doas' => ['vrf', 'Dedicated outdoor air system'],
+  'primaryschool_rtu_ac' => ['rtu_ac', nil, 'primary_school']
 ).freeze
 
 def delivery_xml(id, type, heating, cooling)
@@ -134,6 +144,17 @@ def hvac_system(spec, ventilation, premises)
     "<Deliveries>#{delivery}</Deliveries></HeatingAndCoolingSystems>#{others}#{premises}</HVACSystem>"
 end
 
+def override_building(xml, name: nil, occupancy: nil, floor_area: nil)
+  xml = xml.sub(%r{<PremisesName>[^<]*</PremisesName>}, "<PremisesName>#{name}</PremisesName>") if name
+  if occupancy
+    xml = xml.gsub(%r{<(OccupancyClassification|OriginalOccupancyClassification)>[^<]*</\1>}) do
+      "<#{Regexp.last_match(1)}>#{occupancy}</#{Regexp.last_match(1)}>"
+    end
+  end
+  xml = xml.gsub(%r{<FloorAreaValue>[^<]*</FloorAreaValue>}, "<FloorAreaValue>#{floor_area}</FloorAreaValue>") if floor_area
+  xml
+end
+
 # Indent the generated element to match the base file (HVACSystem sits at 10 spaces).
 def pretty(xml, indent)
   doc = REXML::Document.new(xml.gsub(/>\s+</, '><'), attribute_quote: :quote)
@@ -149,8 +170,9 @@ base = File.read(BASE)
 block = base[%r{<HVACSystem ID="HVACSystem-1">.*?</HVACSystem>}m] or abort 'HVACSystem-1 not found'
 premises = block[%r{<LinkedPremises>.*?</LinkedPremises>}m] or abort 'LinkedPremises not found'
 
-EXAMPLES.each do |name, (conditioning, ventilation)|
+EXAMPLES.each do |name, (conditioning, ventilation, building)|
   xml = base.sub(block, pretty(hvac_system(CONDITIONING.fetch(conditioning), ventilation, premises), 10))
+  xml = override_building(xml, **BUILDINGS.fetch(building)) if building
   File.write(File.join(__dir__, "l200_#{name}.xml"), xml)
   puts "l200_#{name}.xml"
 end

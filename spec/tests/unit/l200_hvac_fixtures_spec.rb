@@ -9,6 +9,8 @@
 require 'rexml/document'
 require 'BOSS/hvac_configuration_matcher'
 require 'BOSS/baseline_hvac_planner'
+require 'BOSS/buildingsync_reader/buildingsync_reader'
+require 'BOSS/constants'
 
 # spec/files/v2.7.0/l200_hvac: the l200_*.xml files come from generate.rb; the NYC file is hand-written.
 RSpec.describe 'L200 HVAC fixtures' do
@@ -80,6 +82,21 @@ RSpec.describe 'L200 HVAC fixtures' do
       expect(REXML::XPath.first(systems, ".//*[@ID='HeatingSource-None']//*[local-name()='NoHeating']")).not_to be_nil
       expect(REXML::XPath.first(systems, ".//*[@ID='CoolingSource-None']//*[local-name()='NoCooling']")).not_to be_nil
     end
+  end
+
+  it 'writes l200_primaryschool_rtu_ac.xml as the rtu_ac HVAC in an Education-Primary building of 20000 ft2' do
+    school = File.read(File.join(dir, 'l200_primaryschool_rtu_ac.xml'))
+    hvac = ->(xml) { xml[%r{<HVACSystems>.*</HVACSystems>}m] }
+    expect(hvac.call(school)).to eq(hvac.call(File.read(File.join(dir, 'l200_rtu_ac.xml'))))
+    expect(school.scan(/<(?:Original)?OccupancyClassification>([^<]*)</).flatten.uniq).to eq(['Education-Primary'])
+    expect(school.scan(/<FloorAreaValue>([^<]*)</).flatten.uniq).to eq(['20000.000000'])
+    expect(school.scan(/<PremisesName>([^<]*)</).flatten).to eq(['Prototype Primary School in Denver'])
+
+    reader = BOSS::BuildingSyncReader.new(REXML::Document.new(school, ignore_whitespace_nodes: :all), nil, ASHRAE90_1)
+    expect(reader.get_building_type_and_bar_division_method.first).to eq('PrimarySchool')
+    plan = BOSS::BaselineHvacPlanner.new.plan(reader.get_hvac_systems_xml, reader.get_standard_template, building: reader.building_xml)
+    expect(plan.status).to eq(:topology), plan.messages.join("\n")
+    expect(plan.steps.first[:arguments]).to include(topology_measure: 'hvac_packaged_rooftop_ac', standards_template: '90.1-2013')
   end
 
   generated.each do |path|

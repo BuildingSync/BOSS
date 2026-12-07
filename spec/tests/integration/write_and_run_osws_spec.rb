@@ -38,9 +38,15 @@ test_configs = [
 SMOKE_FILES = ['building_151.xml', 'example-smalloffice-level1.xml'].freeze
 test_configs = test_configs.select { |config| SMOKE_FILES.include?(config[0]) } if ENV['BOSS_SMOKE'] == '1'
 
-# L200 topology baselines: file_name (under spec/files/v2.7.0) => expected topology measures in step order.
+# L200 topology baselines: file_name (under spec/files/v2.7.0) => [expected topology measures in step order,
+# template, known failure or nil]. A known failure is [pending reason, expected step error]: the example
+# is pending while it plans the expected measures and the workflow fails with that error. It fails on
+# a fallback or on any other error, and fails once it passes.
 # The l200_hvac/l200_*.xml files come from spec/files/v2.7.0/l200_hvac/generate.rb and use template 90.1-2013;
 # Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml is hand-written and uses DOE Ref Pre-1980.
+EXHAUST_CONFLICT = ['create_typical adds FanZoneExhaust to the restroom and kitchen zones, ' \
+                    "and the topology measures' create refuses zones with equipment (buildingsync-measures-gem fix planned)",
+                    /PSZ-AC creation requires unserved zones\. Conflicts: (?=.*Kitchen)(?=.*Restroom)/].freeze
 topology_configs = {
   'example-smalloffice-level2.xml' => [['hvac_packaged_rooftop_heat_pump'], 'DOE Ref 1980-2004'],
   'example-smalloffice-level2-built-2012.xml' => [['hvac_packaged_rooftop_heat_pump'], '90.1-2013'],
@@ -62,7 +68,8 @@ topology_configs = {
   'l200_hvac/Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml' => [['hvac_heating_with_terminal_cooling'], 'DOE Ref Pre-1980'],
   # Added after the others so that the shards of the entries above do not change.
   'l200_hvac/l200_electric_baseboard_ptac.xml' => [['hvac_heating_with_terminal_cooling'], '90.1-2013'],
-  'l200_hvac/l200_ptac_hot_water_coil.xml' => [['hvac_heating_with_terminal_cooling'], '90.1-2013']
+  'l200_hvac/l200_ptac_hot_water_coil.xml' => [['hvac_heating_with_terminal_cooling'], '90.1-2013'],
+  'l200_hvac/l200_primaryschool_rtu_ac.xml' => [['hvac_packaged_rooftop_ac'], '90.1-2013', EXHAUST_CONFLICT]
 }
 
 # Final conditions that show which heating_source branch of hvac_heating_with_terminal_cooling ran.
@@ -119,7 +126,7 @@ RSpec.describe 'BOSS' do
 
     end
 
-    topology_configs.each do |file_name, (measures, template)|
+    topology_configs.each do |file_name, (measures, template, known_failure)|
       it "write and run a topology HVAC baseline. File: #{file_name}, Template: #{template}" do
         xml_path = File.join(SPEC_FILES_DIR, 'v2.7.0', file_name)
         output_path = File.join(SPEC_OUTPUT_DIR, 'v2.7.0', 'write_and_run_baseline_osw',
@@ -129,12 +136,21 @@ RSpec.describe 'BOSS' do
         BOSS::Boss.run_baseline_osw(output_path)
 
         out_osw = JSON.parse(File.read(File.join(output_path, 'baseline', 'out.osw')), symbolize_names: true)
-        expect(out_osw[:completed_status]).to eq 'Success'
         steps = out_osw[:steps]
         typical = steps.find { |step| step[:measure_dir_name] == 'create_typical_building_from_model' }
         expect(typical[:arguments][:add_hvac]).to be false
         topology = steps.select { |step| step[:measure_dir_name] == 'apply_hvac_topology_to_zone_scope' }
         expect(topology.map { |step| step[:arguments][:topology_measure] }).to eq(measures)
+        if known_failure
+          (reason, error) = known_failure
+          # Checked before pending, so a fallback or a different failure is reported as a failure.
+          if out_osw[:completed_status] != 'Success'
+            errors = steps.flat_map { |step| step.dig(:result, :step_errors) || [] }
+            expect(errors.join("\n")).to match(error)
+          end
+          pending(reason)
+        end
+        expect(out_osw[:completed_status]).to eq 'Success'
         topology.each { |step| expect(step[:result][:step_result]).to eq 'Success' }
         if TOPOLOGY_CONDITIONS.key?(file_name)
           expect(topology.first[:result][:step_final_condition]).to match(TOPOLOGY_CONDITIONS[file_name])
