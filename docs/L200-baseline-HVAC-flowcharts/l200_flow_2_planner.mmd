@@ -1,22 +1,22 @@
 flowchart TD
-  IN(["BaselineHvacPlanner.plan(hvac_systems, template,<br/>exclude_system_ids = proposed systems,<br/>building = modeled Building (reader building_xml;<br/>default: first Facility / Site / Building))"]) --> NOSYS{"HVACSystems present?"}
+  IN(["BaselineHvacPlanner.plan(hvac_systems, template,<br/>exclude_system_ids = proposed systems,<br/>building = modeled Building (reader building_xml;<br/>default: first Facility / Site / Building))"]) --> NOSYS{"check_inputs:<br/>HVACSystems present?"}
   NOSYS -- no --> FB
-  NOSYS -- yes --> TPL{"Template supported?<br/>DOE Ref Pre-1980, DOE Ref 1980-2004,<br/>90.1-2004 … 90.1-2019"}
+  NOSYS -- yes --> TPL{"check_inputs: Template supported?<br/>DOE Ref Pre-1980, DOE Ref 1980-2004,<br/>90.1-2004 … 90.1-2019"}
   TPL -- no --> FB
-  TPL -- yes --> MATCH["Run HvacConfigurationMatcher.match"]
-  MATCH --> PROP["Drop results of proposed systems<br/>(named by a Measure's AlternativeSystemReplacement<br/>or ModifiedSystem; computed in boss.rb)"]
-  PROP --> ANY{"Any results left?"}
+  TPL -- yes --> MATCH["match: run HvacConfigurationMatcher.match"]
+  MATCH --> PROP["exclude_proposed: drop results of proposed systems<br/>(named by a Measure's AlternativeSystemReplacement<br/>or ModifiedSystem; computed in boss.rb)"]
+  PROP --> ANY{"exclude_proposed: any results left?"}
   ANY -- no --> FB
-  ANY -- yes --> ALL{"No blocking result?<br/>(non-blocking results and matches<br/>with a basis or message become notes)"}
+  ANY -- yes --> ALL{"check_matches: no blocking result?<br/>(collect_notes: non-blocking results and matches<br/>with a basis or message become notes)"}
   ALL -- "no (blocking result)" --> FB
-  ALL -- yes --> GROUP["Split off recovery matches; group the rest by<br/>(measure, measure_arguments); merge each group's premises<br/>(normalize_premises: premises covering the modeled Building<br/>→ that Building); split into conditioning and ventilation"]
-  GROUP --> CFG["Collect configuration reasons:<br/>each match's premises name the modeled Building<br/>(other Building, other Site/Facility, multi-building Site/Facility,<br/>unknown ID, part of another Building → reason naming<br/>the HVACSystem, the linked ID and the modeled Building if any);<br/>exactly 1 conditioning; at most 1 ventilation;<br/>ventilation only if conditioning builds no air loop<br/>(Result air_loop nil: ptac, pthp, four_pipe_fan_coil, vrf,<br/>heating_with_terminal_cooling except central_gas_furnace)"]
-  CFG --> REC["With recovery and one conditioning configuration,<br/>add recovery reasons: conditioning has an air_loop<br/>(RTU AC/HP, warm air furnace, PVAV/VAV HW reheat,<br/>central_gas_furnace pair); recovery links every<br/>air_loop delivery_id; recovery and host both<br/>the modeled Building; no ventilation;<br/>one HRV/ERV type"]
-  REC --> ANYR{"Any reasons?<br/>(all reported together)"}
+  ALL -- yes --> GROUP["group: split off recovery matches; group the rest by<br/>(measure, measure_arguments); merge each group's premises<br/>(normalize_premises: premises covering the modeled Building<br/>→ that Building); split into conditioning and ventilation"]
+  GROUP --> CFG["check_compatibility: collect configuration reasons:<br/>each match's premises name the modeled Building<br/>(other Building, other Site/Facility, multi-building Site/Facility,<br/>unknown ID, part of another Building → reason naming<br/>the HVACSystem, the linked ID and the modeled Building if any);<br/>exactly 1 conditioning; at most 1 ventilation;<br/>ventilation only if conditioning builds no air loop<br/>(Result air_loop nil: ptac, pthp, four_pipe_fan_coil, vrf,<br/>heating_with_terminal_cooling except central_gas_furnace)"]
+  CFG --> REC["check_compatibility: with recovery and one conditioning configuration,<br/>add recovery reasons: conditioning has an air_loop<br/>(RTU AC/HP, warm air furnace, PVAV/VAV HW reheat,<br/>central_gas_furnace pair); recovery links every<br/>air_loop delivery_id; recovery and host both<br/>the modeled Building; no ventilation;<br/>one HRV/ERV type"]
+  REC --> ANYR{"check_compatibility: any reasons?<br/>(all reported together)"}
   ANYR -- yes --> FB
-  ANYR -- no --> BUILD["HvacStepBuilder.build<br/>conditioning: given operation (create/replace)<br/>ventilation: always create"]
-  BUILD --> OK{"All bindings bound?<br/>(replace on hvac_heating_with_terminal_cooling:<br/>not_mappable)"}
+  ANYR -- no --> BUILD["build_steps: HvacStepBuilder.build<br/>conditioning: given operation (create/replace)<br/>ventilation: always create"]
+  BUILD --> OK{"build_steps: all bindings bound?<br/>(replace on hvac_heating_with_terminal_cooling:<br/>not_mappable)"}
   OK -- no --> FB
-  OK -- yes --> SIZE["Steps: conditioning → ventilation →<br/>apply_standard_hvac_sizing_and_efficiency(template)<br/>→ ComStock recovery (audited recovery only)<br/>→ modify_existing_heat_recovery latent 0<br/>(audited HRV only)"]
+  OK -- yes --> SIZE["add_sizing_and_recovery:<br/>steps: conditioning → ventilation →<br/>apply_standard_hvac_sizing_and_efficiency(template)<br/>→ ComStock recovery (audited recovery only)<br/>→ modify_existing_heat_recovery latent 0<br/>(audited HRV only)"]
   SIZE --> TOPO(["Plan :topology with steps and notes<br/>(kitchen/dining sentence for per_zone recovery hosts)"])
   FB(["Plan :fallback with reason messages and notes"])

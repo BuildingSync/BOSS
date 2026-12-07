@@ -1,9 +1,9 @@
 flowchart TD
   START(["Boss.write_baseline_osw(xml, output, epw, standard,<br/>require_l200, allow_approximations)"]) --> BUILD["plan_baseline_hvac (private)"]
   BUILD --> READ["BuildingSyncReader.get_hvac_systems_xml<br/>returns Facility/Systems/HVACSystems<br/>and building_xml (the modeled Building)"]
-  READ --> NOSYS{"Planner: HVACSystems present?"}
+  READ --> NOSYS{"Planner check_inputs:<br/>HVACSystems present?"}
   NOSYS -- no --> FB
-  NOSYS -- yes --> TPL{"Template supported?<br/>DOE Ref Pre-1980, DOE Ref 1980-2004,<br/>90.1-2004 … 90.1-2019"}
+  NOSYS -- yes --> TPL{"check_inputs: Template supported?<br/>DOE Ref Pre-1980, DOE Ref 1980-2004,<br/>90.1-2004 … 90.1-2019"}
   TPL -- no --> FB
   TPL -- yes --> SYS
 
@@ -68,13 +68,13 @@ flowchart TD
   ANNOT --> PROP
 
   subgraph PLANNER["BaselineHvacPlanner.plan"]
-    PROP["Drop results of proposed systems<br/>(exclude_system_ids from a Measure's<br/>AlternativeSystemReplacement / ModifiedSystem)"]
-    PROP --> ANY{"Any results left?"}
-    ANY -- yes --> PLAN{"No blocking result?<br/>(non-blocking results and matches<br/>with a basis or message become notes)"}
-    PLAN -- yes --> GROUP["Split off recovery matches; group the rest by<br/>(measure, measure_arguments); merge each group's premises<br/>(normalize_premises: premises covering the modeled Building<br/>→ that Building); split into conditioning and ventilation"]
-    GROUP --> CFG["Collect configuration reasons:<br/>each match's premises name the modeled Building<br/>(other Building, other Site/Facility, multi-building Site/Facility,<br/>unknown ID, part of another Building → reason naming<br/>the HVACSystem, the linked ID and the modeled Building if any);<br/>exactly 1 conditioning; at most 1 ventilation;<br/>ventilation only if conditioning builds no air loop<br/>(Result air_loop nil: ptac, pthp, four_pipe_fan_coil, vrf,<br/>heating_with_terminal_cooling except central_gas_furnace)"]
-    CFG --> REC["With recovery and one conditioning configuration,<br/>add recovery reasons: conditioning has an air_loop<br/>(RTU AC/HP, warm air furnace, PVAV/VAV HW reheat,<br/>central_gas_furnace pair); recovery links every<br/>air_loop delivery_id; recovery and host both<br/>the modeled Building; no ventilation;<br/>one HRV/ERV type"]
-    REC --> ANYR{"Any reasons?<br/>(all reported together)"}
+    PROP["exclude_proposed: drop results of proposed systems<br/>(exclude_system_ids from a Measure's<br/>AlternativeSystemReplacement / ModifiedSystem)"]
+    PROP --> ANY{"exclude_proposed: any results left?"}
+    ANY -- yes --> PLAN{"check_matches: no blocking result?<br/>(collect_notes: non-blocking results and matches<br/>with a basis or message become notes)"}
+    PLAN -- yes --> GROUP["group: split off recovery matches; group the rest by<br/>(measure, measure_arguments); merge each group's premises<br/>(normalize_premises: premises covering the modeled Building<br/>→ that Building); split into conditioning and ventilation"]
+    GROUP --> CFG["check_compatibility: collect configuration reasons:<br/>each match's premises name the modeled Building<br/>(other Building, other Site/Facility, multi-building Site/Facility,<br/>unknown ID, part of another Building → reason naming<br/>the HVACSystem, the linked ID and the modeled Building if any);<br/>exactly 1 conditioning; at most 1 ventilation;<br/>ventilation only if conditioning builds no air loop<br/>(Result air_loop nil: ptac, pthp, four_pipe_fan_coil, vrf,<br/>heating_with_terminal_cooling except central_gas_furnace)"]
+    CFG --> REC["check_compatibility: with recovery and one conditioning configuration,<br/>add recovery reasons: conditioning has an air_loop<br/>(RTU AC/HP, warm air furnace, PVAV/VAV HW reheat,<br/>central_gas_furnace pair); recovery links every<br/>air_loop delivery_id; recovery and host both<br/>the modeled Building; no ventilation;<br/>one HRV/ERV type"]
+    REC --> ANYR{"check_compatibility: any reasons?<br/>(all reported together)"}
   end
 
   ANY -- no --> FB
@@ -89,7 +89,7 @@ flowchart TD
   WB -- "no (zone/space premise)<br/>missing_input" --> FB
   CO -- "no: replace on hvac_heating_with_terminal_cooling<br/>not_mappable (not reached from write_baseline_osw,<br/>which uses create)" --> FB
 
-  STEP --> SIZE["Steps: conditioning → ventilation →<br/>apply_standard_hvac_sizing_and_efficiency(template)<br/>→ ComStock recovery (audited recovery only)<br/>→ modify_existing_heat_recovery latent 0<br/>(audited HRV only)"]
+  STEP --> SIZE["Planner add_sizing_and_recovery:<br/>steps: conditioning → ventilation →<br/>apply_standard_hvac_sizing_and_efficiency(template)<br/>→ ComStock recovery (audited recovery only)<br/>→ modify_existing_heat_recovery latent 0<br/>(audited HRV only)"]
   SIZE --> TOPO["Plan = :topology"]
 
   TOPO --> OSW1["OSWArgPopulator:<br/>create_typical_building_from_model add_hvac = false<br/>append_step + set_step_argument (per step, no name collision)"]
