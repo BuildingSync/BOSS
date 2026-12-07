@@ -32,7 +32,6 @@ Gem::Specification.new do |spec|
   spec.add_dependency 'httparty', '~> 0.23.2'
   spec.add_dependency 'thor', '~> 1.5.0'
 
-  spec.add_development_dependency 'nokogiri', '~> 1.18'
   spec.add_development_dependency 'rake', '~> 13.0'
   spec.add_development_dependency 'rspec', '~> 3.13'
   spec.add_development_dependency 'rubocop', '1.50'
