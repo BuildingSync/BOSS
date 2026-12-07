@@ -209,7 +209,7 @@ RSpec.describe BOSS::ExternalMeasureRepoManager do
         YAML
         mgr = manager_for(write_manifest(dir, yaml), dir)
 
-        expect { mgr.resolved_measure_directories }.to raise_error(StandardError, /scenario_only must be true or false/)
+        expect { mgr.resolved_measure_directories }.to raise_error(BOSS::MeasureRepoError, /scenario_only must be true or false/)
       end
     end
 
@@ -279,7 +279,7 @@ RSpec.describe BOSS::ExternalMeasureRepoManager do
         path = write_manifest(dir, yaml)
 
         expect { manager_for(path, install_dir).resolved_measure_directories(require_installed: true) }
-          .to raise_error(StandardError, /'missing_repo' is not installed .*rake measures:install_external/)
+          .to raise_error(BOSS::MeasureRepoError, /'missing_repo' is not installed .*rake measures:install_external/)
       end
     end
 
@@ -302,7 +302,7 @@ RSpec.describe BOSS::ExternalMeasureRepoManager do
 
         expect(mgr.resolved_measure_directories(require_installed: true)).to eq []
         expect { mgr.resolved_measure_directories(include_scenario_only: true, require_installed: true) }
-          .to raise_error(StandardError, /'topology_repo' is not installed/)
+          .to raise_error(BOSS::MeasureRepoError, /'topology_repo' is not installed/)
       end
     end
 
@@ -322,7 +322,32 @@ RSpec.describe BOSS::ExternalMeasureRepoManager do
         path = write_manifest(dir, yaml)
 
         expect { manager_for(path, install_dir).resolved_measure_directories(require_installed: true) }
-          .to raise_error(StandardError, /measure root 'measures' does not exist for repository 'my_repo'/)
+          .to raise_error(BOSS::MeasureRepoError, /measure root 'measures' does not exist for repository 'my_repo'/)
+      end
+    end
+
+    it 'raises when an installed repo is not at the pinned full-SHA ref and require_installed is true' do
+      Dir.mktmpdir do |dir|
+        repo_root = File.join(dir, 'vendor', 'my_repo')
+        FileUtils.mkdir_p(File.join(repo_root, 'measures'))
+        git = ['git', '-C', repo_root, '-c', 'user.name=spec', '-c', 'user.email=spec@example.com']
+        system(*git[0, 3], 'init', '-q', exception: true)
+        system(*git, 'commit', '-q', '--allow-empty', '-m', 'init', exception: true)
+        pinned = 'a' * 40
+
+        yaml = <<~YAML
+          repos:
+            - name: my_repo
+              url: https://example.com/repo.git
+              ref: #{pinned}
+              measure_roots:
+                - measures
+        YAML
+        mgr = manager_for(write_manifest(dir, yaml), File.join(dir, 'vendor'))
+
+        expect { mgr.resolved_measure_directories(require_installed: true) }
+          .to raise_error(BOSS::MeasureRepoError, /'my_repo' is installed at \h{40}, but .* pins #{pinned}/) { |e| expect(e.stage).to eq 'measure_repos' }
+        expect(mgr.resolved_measure_directories).to eq [File.join(repo_root, 'measures')]
       end
     end
 
@@ -381,7 +406,7 @@ RSpec.describe BOSS::ExternalMeasureRepoManager do
     it 'raises when repos key is not an array' do
       Dir.mktmpdir do |dir|
         path = write_manifest(dir, "repos: not_an_array\n")
-        expect { manager_for(path, dir).configured? }.to raise_error(StandardError, /Expected 'repos' array/)
+        expect { manager_for(path, dir).configured? }.to raise_error(BOSS::MeasureRepoError, /Expected 'repos' array/)
       end
     end
 
@@ -393,7 +418,7 @@ RSpec.describe BOSS::ExternalMeasureRepoManager do
               url: https://example.com/repo.git
         YAML
         path = write_manifest(dir, yaml)
-        expect { manager_for(path, dir).configured? }.to raise_error(StandardError, /missing required keys/)
+        expect { manager_for(path, dir).configured? }.to raise_error(BOSS::MeasureRepoError, /missing required keys/)
       end
     end
 
@@ -407,7 +432,7 @@ RSpec.describe BOSS::ExternalMeasureRepoManager do
               measure_roots: []
         YAML
         path = write_manifest(dir, yaml)
-        expect { manager_for(path, dir).configured? }.to raise_error(StandardError, /non-empty measure_roots/)
+        expect { manager_for(path, dir).configured? }.to raise_error(BOSS::MeasureRepoError, /non-empty measure_roots/)
       end
     end
 
@@ -415,7 +440,7 @@ RSpec.describe BOSS::ExternalMeasureRepoManager do
       Dir.mktmpdir do |dir|
         yaml = "repos:\n  - just_a_string\n"
         path = write_manifest(dir, yaml)
-        expect { manager_for(path, dir).configured? }.to raise_error(StandardError, /must be a map/)
+        expect { manager_for(path, dir).configured? }.to raise_error(BOSS::MeasureRepoError, /must be a map/)
       end
     end
 
@@ -429,7 +454,7 @@ RSpec.describe BOSS::ExternalMeasureRepoManager do
               measure_roots: [lib/measures]
         YAML
         path = write_manifest(dir, yaml)
-        expect { manager_for(path, dir).configured? }.to raise_error(StandardError, /either local_path or url/)
+        expect { manager_for(path, dir).configured? }.to raise_error(BOSS::MeasureRepoError, /either local_path or url/)
       end
     end
     it 'rejects a short commit SHA as ref' do
@@ -442,7 +467,7 @@ RSpec.describe BOSS::ExternalMeasureRepoManager do
               measure_roots: [lib/measures]
         YAML
         path = write_manifest(dir, yaml)
-        expect { manager_for(path, dir).configured? }.to raise_error(StandardError, /full 40-character SHA/)
+        expect { manager_for(path, dir).configured? }.to raise_error(BOSS::MeasureRepoError, /full 40-character SHA/)
       end
     end
 
@@ -496,7 +521,7 @@ RSpec.describe BOSS::ExternalMeasureRepoManager do
         expect(mgr).not_to receive(:run_git)
 
         expect { mgr.install_all }.to raise_error(StandardError, /Local measure repository 'sibling' not found/)
-        expect { mgr.resolved_measure_directories }.to raise_error(StandardError, /local_path/)
+        expect { mgr.resolved_measure_directories }.to raise_error(BOSS::MeasureRepoError, /local_path/)
       end
     end
 

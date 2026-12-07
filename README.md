@@ -61,8 +61,8 @@ Terms used here and in the code:
 - **Configuration**: one supported HVAC arrangement from the table below, such as Packaged Rooftop Heat Pump. Matches with the same topology measure and measure arguments are one configuration, even when they come from several HVACSystems. A topology baseline has one conditioning configuration and at most one ventilation configuration (DOAS or Ventilation Only).
 - **Premises**: the Building, Site, Facility, Section, Space or ThermalZone that an HVAC record links (`LinkedPremises`). Premises that cover the modeled building count as that Building (see Whole-building premises below).
 - **Step building (binding)**: turning a configuration into an `apply_hvac_topology_to_zone_scope` OSW step, with its premises bound to model zones. The baseline's zones are generated and have no BuildingSync IDs, so only whole-building premises can be bound, and they cover all model zones.
-- **Fallback**: the baseline keeps `create_typical_building_from_model` HVAC (`add_hvac` `true`, the L100 path). The plan lists the reasons. `--require_l200` turns a fallback into an error.
-- **Note**: something worth reporting that does not stop the plan, such as a record the mapping document calls non-blocking, or a record BOSS accepts by policy or as an approximation. Notes are logged and listed in `baseline/hvac_mapping_report.json` on both paths. Policy and approximation notes are warnings.
+- **Fallback**: the baseline keeps `create_typical_building_from_model` HVAC (`add_hvac` `true`, the L100 path). The plan lists the reasons. `--require-detailed hvac` turns a fallback into an error.
+- **Note**: something worth reporting that does not stop the plan, such as a record the mapping document calls non-blocking, or a record BOSS accepts by policy or as an approximation. Notes are logged and listed under `hvac` in `baseline/baseline_report.json` on both paths. Policy and approximation notes are warnings.
 
 Configurations that can produce a topology baseline:
 
@@ -141,10 +141,10 @@ With other records:
 
 See `spec/files/v2.7.0/l200_hvac/Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml`, which restates the user-defined fields of `spec/files/v2.7.0/Example_NYC_Energy_Efficiency_Report_Property_2.xml` as standard elements in the explicit form, and the generated `l200_electric_baseboard_ptac.xml`, `l200_hot_water_baseboard_ptac.xml` and `l200_ptac_hot_water_coil.xml` beside it.
 
-BOSS writes `baseline/hvac_mapping_report.json` with the plan status, the `allow_approximations` setting, the HVAC steps, the fallback reasons and the notes. Add `--require_l200` (`require_l200: true`) to raise an error instead of falling back; the error lists the fallback reasons, and no OSW or report is written.
+BOSS writes `baseline/baseline_report.json` with the input file and its SHA-256, the settings (`-v`, the template, `-w`, `--require-detailed` and `--allow-approximations`), and under `hvac` the plan status, the HVAC steps, the fallback reasons and the notes. Add `--require-detailed hvac` (`require_detailed: ['hvac']`) to fail instead of falling back. The error lists the fallback reasons, BOSS writes the report with `"outcome": "failed"`, and any earlier `baseline/in.osw` in that folder is removed, so `run_osw` can't run a stale baseline.
 
 ```bash
-bundle exec boss write_baseline_osw my_buildingsync.xml -o ./output_dir --require_l200
+bundle exec boss write_baseline_osw my_buildingsync.xml -o ./output_dir --require-detailed hvac
 ```
 
 Integration simulations (`spec/tests/integration/write_and_run_osws_spec.rb`) run the packaged rooftop heat pump without recovery (`example-smalloffice-level2.xml` and `example-smalloffice-level2-built-2012.xml`) and with recovery (`Example_ASHRAE_L2_Report_l200_erv.xml`, an edited derivative of `Example_ASHRAE_L2_Report.xml`), and every fixture in `spec/files/v2.7.0/l200_hvac` except `l200_electric_baseboard_ptac.xml` and `l200_ptac_hot_water_coil.xml`. Unit specs cover those two and the other cases.
@@ -220,23 +220,25 @@ bundle exec boss help
 ### Commands
 
 ```bash
-bundle exec boss write_baseline_osw BUILDINGSYNC_FILE -o OUTPUT_PATH [options]
-bundle exec boss run_osw BUILDINGSYNC_FILE -o OUTPUT_PATH [options]
+bundle exec boss write_baseline_osw BUILDINGSYNC_FILE -o DIR [options]
+bundle exec boss run_osw -o DIR
 ```
 
-To get help text, type the following:
+To get help text, type the following (`bundle exec boss COMMAND --help` and `-h` show the same command help):
 ```bash
 bundle exec boss help [COMMAND]
 ```
 
 ### Options
 
-- `-o`, `--output_path` (required): directory where BOSS writes output (for example, use an XML-specific folder such as `output/v2.7.0/L100_Audit-1.0.0`)
-- `-w`, `--epw_path` (optional): path to a weather `.epw` file, relative to the current working directory or absolute; BOSS stores it as an absolute path in the generated OSW. If omitted, BOSS derives weather from the BuildingSync file when possible
-- `-v`, `--standard_version` (optional): modeling standard used by BOSS, such as `ASHRAE90.1` or `CaliforniaTitle24` (defaults to `ASHRAE90.1`)
-- `-r`, `--run` (optional, `write_baseline_osw` only): run the baseline workflow after writing the OSW
-- `--require_l200` (optional, `write_baseline_osw` only): fail instead of falling back to `create_typical_building_from_model` HVAC when the BuildingSync HVAC records cannot be mapped to the split HVAC measures
-- `--[no-]allow_approximations` (optional, `write_baseline_osw` only, default on): accept HVAC records that BOSS models by policy or as an approximation, such as ComStock heat or energy recovery, and log them as warnings. `--no-allow_approximations` keeps the mapping document's blocking rules for those records. Records that name no separate ventilation equipment or integrate outdoor air with the conditioning system do not block when their `LinkedDeliveryIDs` resolve to conditioned deliveries (mapping document rows 88 and 89). Every note is listed in `baseline/hvac_mapping_report.json`. Combine `--no-allow_approximations --require_l200` for a run that uses the audited HVAC exactly as the mapping document and the measures-gem measure READMEs allow, or fails
+- `-o`, `--output-path DIR` (required): directory where BOSS writes output (for example, use an XML-specific folder such as `output/v2.7.0/L100_Audit-1.0.0`). `write_baseline_osw` writes `DIR/baseline/in.osw` and `DIR/baseline/baseline_report.json`; `run_osw` runs the `in.osw` there
+- `-w`, `--epw-path EPW` (optional): path to a weather `.epw` file, relative to the current working directory or absolute; BOSS stores it as an absolute path in the generated OSW. If omitted, BOSS derives weather from the BuildingSync file when possible
+- `-v`, `--standard-version VERSION` (optional): modeling standard used by BOSS, such as `ASHRAE90.1` or `CaliforniaTitle24` (defaults to `ASHRAE90.1`)
+- `-r`, `--[no-]run` (optional, `write_baseline_osw` only, default off): run the baseline workflow after writing the OSW, as `run_osw` does. It is a switch (`-r`, `--run`, `--no-run`); a following `true` or `false` is read as its value
+- `--require-detailed PARTS` (optional, `write_baseline_osw` only): fail unless the listed parts are built from the file's data (accepted today: `hvac`). Other parts may still use prototype values; see `baseline/baseline_report.json`. `--require-detailed hvac` fails instead of falling back to `create_typical_building_from_model` HVAC when the BuildingSync HVAC records cannot be mapped to the split HVAC measures. Parts BOSS can't build from file data yet (`lighting`, `plug_loads`, `windows`, `schedules`, `infiltration`, `envelope`, `service_hot_water`) are refused before anything is read or written. Give the option once, with every part separated by spaces or commas (BOSS refuses a repeated `--require-detailed`, which Thor would otherwise reduce to its last occurrence), and put `BUILDINGSYNC_FILE` before this option, since it takes every value after it. A value that names no part (`,` or `''`) is refused
+- `--[no-]allow-approximations` (optional, `write_baseline_osw` only, default on): accept HVAC records that BOSS models by policy or as an approximation, such as ComStock heat or energy recovery, and log them as warnings. `--no-allow-approximations` keeps the mapping document's blocking rules for those records, so they fall back to `create_typical_building_from_model` HVAC. Records that name no separate ventilation equipment or integrate outdoor air with the conditioning system do not block when their `LinkedDeliveryIDs` resolve to conditioned deliveries (mapping document rows 88 and 89). Every note is listed in `baseline/baseline_report.json`. Combine `--require-detailed hvac --no-allow-approximations` for a run that uses the audited HVAC exactly as the mapping document and the measures-gem measure READMEs allow, or fails
+
+Long options accept `-` or `_` (`--require-detailed` = `--require_detailed`), and every on/off flag also has a `--no-` form. An unknown option, a missing `-o`, or any other usage error exits with status 1.
 
 ### CLI Example: Write a baseline OSW
 
@@ -259,9 +261,20 @@ bundle exec boss write_baseline_osw \
     -r
 ```
 
+### CLI Example: Require detailed HVAC, with no approximations
+
+This exits with status 1, writes only `baseline/baseline_report.json` and removes any earlier `baseline/in.osw` when the HVAC can't be built exactly from the file's detailed records:
+
+```bash
+bundle exec boss write_baseline_osw \
+    "spec/files/v2.7.0/l200_hvac/l200_ptac.xml" \
+    -o output/v2.7.0/l200_ptac \
+    --require-detailed hvac --no-allow-approximations
+```
+
 ### CLI Example: Run an existing baseline OSW
 
-Use this when `output/v2.7.0/L100_Audit-1.0.0/baseline/in.osw` already exists:
+Use this after `write_baseline_osw` has written `output/v2.7.0/L100_Audit-1.0.0/baseline/in.osw`; `run_osw` refuses to run unless `baseline/baseline_report.json` beside it says `"outcome": "written"`:
 
 ```bash
 bundle exec boss run_osw \
@@ -271,7 +284,9 @@ bundle exec boss run_osw \
 ### Notes
 
 - If your file path contains spaces, wrap it in quotes.
-- The baseline OSW is written under `output_path/baseline/in.osw`.
+- The baseline OSW is written under `DIR/baseline/in.osw` (`DIR` is `-o`), with `DIR/baseline/baseline_report.json` beside it. Once its options and output folder are accepted, each `write_baseline_osw` first removes both. The report records the input file, the settings, how the HVAC was built and, when the write fails, the stage and the message: `input` (the file is missing or can't be parsed, or the reader's own checks find input missing, such as no `OccupancyClassification`), `hvac_plan`, `measure_repos`, `output` (the report itself can't be written, so no `in.osw` is left either; this one is printed but can't be recorded) or `unexpected`. On success the last lines name the OSW, say whether the HVAC came from the detailed records or the `create_typical_building_from_model` fallback, and name the report.
+- `run_osw` (and `-r`) run `in.osw` only when the report says `"outcome": "written"`, print the `completed_status` from `baseline/out.osw`, and exit with status 1 unless it is `Success`.
+- Expected failures (a bad option value, an `-o` that names a file, a missing or unreadable file, a required part that can't be built, a missing measure repository, a report that can't be written, a refused run) print one message and the report path, when there is one, on stderr and exit with status 1, without a backtrace.
 
 Example: 
 ```bash

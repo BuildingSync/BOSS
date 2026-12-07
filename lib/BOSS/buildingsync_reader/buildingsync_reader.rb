@@ -8,6 +8,7 @@ require 'json'
 require 'openstudio-standards'
 require 'BOSS/boss_logger'
 require 'BOSS/constants'
+require 'BOSS/baseline_error'
 require_relative 'systems_map'
 require_relative 'bcl_weather_file_downloader'
 include Math
@@ -148,6 +149,10 @@ module BOSS
       BOSS.BOSS_logger.info("|\t|\t|\t- getting occupancy classification...")
       occupancy_classification = get_occupancy_classification
       BOSS.BOSS_logger.info("|\t|\t|\t  occupancy classification: #{occupancy_classification}")
+      if occupancy_classification.nil?
+        raise BOSS::BaselineError.new('The file has no OccupancyClassification for the modeled Building, ' \
+                                      "so BOSS can't choose a building type", stage: 'input')
+      end
       BOSS.BOSS_logger.info("|\t|\t|\t- getting total floor area...")
       total_floor_area = get_total_floor_area(num_indent=4)
       BOSS.BOSS_logger.info("|\t|\t|\t  total_floor_area: #{total_floor_area}")
