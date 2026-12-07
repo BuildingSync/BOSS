@@ -5,7 +5,7 @@ flowchart LR
   D -- topology --> E["4. HvacStepBuilder (plan step 2)<br/>whole-building premises → all model zones<br/><b>apply each measure to all model zones</b>"]
   E --> F["5a. L200 OSW: add_hvac = false<br/>+ conditioning, ventilation, sizing steps<br/>→ recovery steps (if audited recovery)<br/><b>build the audited HVAC system</b>"]
   D -- "fallback, require_l200" --> X(["raise: L200 HVAC topology required<br/>but the baseline would fall back<br/><b>stop; nothing written</b>"])
-  D -- "fallback to L100" --> G["5b. L100 OSW (generic HVAC workflow):<br/>add_hvac = true<br/>+ one warning per reason<br/><b>fall back to L100 generic HVAC, log why</b>"]
+  D -- "fallback to L100" --> G["5b. L100 OSW (generic HVAC workflow):<br/>add_hvac = true<br/>(reasons are in the planning block)<br/><b>fall back to L100 generic HVAC; the planning block says why</b>"]
   F --> W["6. Write baseline/in.osw and<br/>baseline/hvac_mapping_report.json<br/>(status, steps, reasons, notes)<br/><b>record the plan</b>"]
   G --> W
   W --> H["7. Run OpenStudio<br/><b>simulate the baseline</b>"]

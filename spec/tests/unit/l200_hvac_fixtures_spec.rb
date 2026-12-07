@@ -39,7 +39,7 @@ RSpec.describe 'L200 HVAC fixtures' do
   end
 
   matcher::DELIVERY_RULES.select { |rule| rule[:status] == :match }.each do |rule|
-    it "has a generated fixture that selects the '#{rule[:configuration]}' row" do
+    it "has a generated fixture that matches the '#{rule[:configuration]}' row" do
       found = covering.call(generated, rule[:configuration]) { |r| r.measure == rule[:measure] }
       expect(found).not_to be_empty, "no l200_*.xml from generate.rb matches '#{rule[:configuration]}' in both modes"
     end
@@ -60,7 +60,7 @@ RSpec.describe 'L200 HVAC fixtures' do
     'l200_hot_water_baseboard_ptac.xml' => [['Delivery-1', 'Delivery-2'],
                                             { 'heating_source' => 'hot_water_baseboard', 'boiler_fuel' => 'NaturalGas' }]
   }.each do |name, (deliveries, arguments)|
-    it "selects one heating_with_terminal_cooling match for #{name}, covering #{deliveries.join(' and ')}" do
+    it "finds one heating_with_terminal_cooling match for #{name}, covering #{deliveries.join(' and ')}" do
       results = matcher.new.match(hvac_systems.call(File.join(dir, name)))
       expect(results.length).to eq(1)
       expect(results.first).to have_attributes(status: :match, measure: matcher::TERMINAL_COOLING_MEASURE,

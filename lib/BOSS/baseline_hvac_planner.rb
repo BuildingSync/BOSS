@@ -22,8 +22,11 @@ module BOSS
   # check_compatibility, build_steps and add_sizing_and_recovery. A stage that finds a reason to
   # fall back ends the plan there (fall_back!).
   # Logging: #plan logs one planning block to BOSS.BOSS_logger in the populate-block style of
-  #   osw_arg_populator.rb, one '- <stage>...' line per stage, the matched records and notes, and any
-  #   fallback reasons. The matcher and step builder do not log.
+  #   osw_arg_populator.rb: one '- <stage>...' line per logged stage, the matched records and notes, and
+  #   any fallback reasons. match and collect_notes log no line of their own; check_matches reports
+  #   them as 'matching HVAC records', after exclude_proposed, and lists only the records that remain.
+  #   When a stage raises, the block logged so far ends with the error. The matcher and step builder
+  #   do not log.
   # In: the facility HVACSystems element, the standards template, the HVACSystem IDs to leave out
   #   (proposed systems), and the modeled building (PremisesScope).
   # Out: a Plan. :topology carries the ordered OSW steps (one per configuration, then sizing and any
@@ -107,12 +110,12 @@ module BOSS
     # @return [Plan] :topology with ordered OSW steps, or :fallback with the reasons
     def plan(hvac_systems, standards_template, operation: 'create', include_system_ids: nil, exclude_system_ids: [],
              building: PremisesScope.modeled_building(hvac_systems))
-      building = PremisesScope::ModeledBuilding.coerce(building)
       @log = []
+      building = PremisesScope::ModeledBuilding.coerce(building)
       # Each stage returns its result, or ends the plan with fall_back! (thrown to this catch).
       plan = catch(:fallback) do
         check_inputs(hvac_systems, standards_template)
-        results = exclude_proposed(match(hvac_systems, building), include_system_ids, exclude_system_ids)
+        results = exclude_proposed(match(hvac_systems, building), hvac_systems, include_system_ids, exclude_system_ids)
         notes = collect_notes(results)
         matches = check_matches(results, notes)
         groups = group(matches, hvac_systems.document, building)
@@ -124,18 +127,21 @@ module BOSS
       end
       log_plan(plan)
       plan
+    rescue StandardError => e
+      log_plan(nil, e)
+      raise
     end
+
+    # The measure elements that name a system as proposed.
+    PROPOSED_REFS_XPATH = "//*[local-name()='Measure']/*[local-name()='TypeOfMeasure']//" \
+                          "*[local-name()='AlternativeSystemReplacement' or local-name()='ModifiedSystem']"
 
     # @return [Array<String>] HVACSystem IDs that measures name as alternatives or modified systems
     def self.proposed_system_ids(hvac_systems)
       return [] if hvac_systems.nil?
 
       system_ids = _system_ids(hvac_systems)
-      refs = REXML::XPath.match(
-        hvac_systems.document,
-        "//*[local-name()='Measure']/*[local-name()='TypeOfMeasure']//" \
-        "*[local-name()='AlternativeSystemReplacement' or local-name()='ModifiedSystem']/@IDref"
-      ).map(&:value)
+      refs = REXML::XPath.match(hvac_systems.document, "#{PROPOSED_REFS_XPATH}/@IDref").map(&:value)
       refs.uniq & system_ids
     end
 
@@ -157,12 +163,11 @@ module BOSS
       fall_back!(['No HVACSystems in the facility.'], level: :info) if hvac_systems.nil?
       count = self.class._system_ids(hvac_systems).length
       systems = "#{count} HVACSystem#{'s' if count != 1}"
-      if HvacStepBuilder::STANDARDS_TEMPLATES.include?(standards_template)
-        log_detail("#{systems}; template #{standards_template} (supported)")
-        return
-      end
+      supported = HvacStepBuilder::STANDARDS_TEMPLATES.include?(standards_template)
+      log_detail(supported ? "#{systems}; template #{standards_template} (supported)" : systems)
+      log_detail("building type: #{@building_type || 'none'}")
+      return if supported
 
-      log_detail(systems)
       fall_back!(["Template '#{standards_template}' is not supported by the split HVAC measures " \
                   "(#{HvacStepBuilder::STANDARDS_TEMPLATES.join(', ')})."],
                  level: detailed_records?(hvac_systems) ? :warn : :info)
@@ -173,7 +178,7 @@ module BOSS
 
     # Stage: leave out the results of proposed systems (exclude_system_ids) and, when
     # include_system_ids is given, of every HVACSystem not in it.
-    def exclude_proposed(results, include_system_ids, exclude_system_ids)
+    def exclude_proposed(results, hvac_systems, include_system_ids, exclude_system_ids)
       log_stage('excluding proposed systems')
       kept = results.select do |result|
         (include_system_ids.nil? || include_system_ids.include?(result.hvac_system_id)) &&
@@ -181,11 +186,22 @@ module BOSS
       end
       excluded = results.map(&:hvac_system_id).uniq - kept.map(&:hvac_system_id)
       log_detail('none') if excluded.empty?
-      excluded.each do |id|
-        log_detail("excluded #{id}#{' (not in include_system_ids)' unless exclude_system_ids.include?(id)}")
-      end
+      excluded.each { |id| log_detail("excluded #{id} (#{exclusion_reasons(id, hvac_systems, include_system_ids, exclude_system_ids)})") }
       fall_back!(['No HVACSystem records.'], level: :info) if kept.empty?
       kept
+    end
+
+    # Why exclude_proposed left an HVACSystem out: each measure element that names it as proposed
+    # ("AlternativeSystemReplacement in Measure-3"), and whether include_system_ids leaves it out.
+    def exclusion_reasons(id, hvac_systems, include_system_ids, exclude_system_ids)
+      reasons = []
+      if exclude_system_ids.include?(id)
+        refs = REXML::XPath.match(hvac_systems.document, self.class::PROPOSED_REFS_XPATH).select { |ref| ref.attributes['IDref'] == id }
+        measures = refs.map { |ref| "#{ref.name} in #{REXML::XPath.first(ref, "ancestor::*[local-name()='Measure'][1]")&.attributes&.[]('ID')}" }
+        reasons += measures.empty? ? ['in exclude_system_ids'] : measures.uniq
+      end
+      reasons << 'not in include_system_ids' if !include_system_ids.nil? && !include_system_ids.include?(id)
+      reasons.join('; ')
     end
 
     # Stage: the results worth reporting on either path: non-blocking records, and matches that carry
@@ -284,9 +300,10 @@ module BOSS
     end
 
     # Ends #plan with a fallback Plan, logging each reason as a detail line of the current stage.
-    # level: the fix plan's suggested default (D4 logging, open question "level"): :info when the file
-    # has no detailed HVAC records (no HVACSystems, or only family-level data), :warn when detailed
-    # records exist but fail a check, since that is when someone expected detailed HVAC.
+    # level: the fix plan's suggested rule (D4 logging, open question "level"): :info when no HVACSystem
+    # is left to plan (none in the file, or all are proposed) or the file has only family-level data
+    # (no Delivery or OtherHVACSystem records); :warn otherwise, since that is when detailed records
+    # exist but fail a check and someone expected detailed HVAC.
     def fall_back!(messages, notes = [], level: :warn)
       messages.each { |message| log_detail(message, level) }
       throw :fallback, fallback(messages, notes)
@@ -312,7 +329,7 @@ module BOSS
 
     def log_record(result)
       kind = [result.status, result.basis, ('non-blocking' if !result.blocking?)].compact.join(', ')
-      what = result.status == :match ? "#{result.configuration} -> #{result.measure}" : result.configuration
+      what = result.status == :match ? "#{result.configuration} -> #{result.measure}" : result.configuration || 'no configuration'
       ids = Array(result.record_ids)
       label = [[], [result.hvac_system_id]].include?(ids) ? result.hvac_system_id : "#{ids.join(', ')} (#{result.hvac_system_id})"
       log_item("#{label}: #{[what, "(#{kind})"].compact.join(' ')}")
@@ -334,17 +351,23 @@ module BOSS
       log_item("#{step[:measure_dir_name]}#{topology}#{": #{scope.join(', ')}" if !scope.empty?}")
     end
 
-    def log_plan(plan)
+    # error: a stage raised, so there is no plan; the block ends with the error.
+    def log_plan(plan, error = nil)
       logger = BOSS.BOSS_logger
       logger.info(BOSS.banner('planning baseline HVAC'))
       @log.each do |entry|
         if entry == :notes
-          plan.note_entries.each { |note| logger.send(note[:level], "|\t  note: #{note[:text]}") }
+          plan&.note_entries&.each { |note| logger.send(note[:level], "|\t  note: #{note[:text]}") }
         else
           logger.send(*entry)
         end
       end
-      logger.info(BOSS.banner(plan.topology? ? 'planned: detailed HVAC (topology).' : 'planned: create_typical HVAC (fallback).'))
+      if error
+        logger.error("|\t  planning failed: #{error.class}: #{error.message}")
+        logger.info(BOSS.banner('planning failed.'))
+      else
+        logger.info(BOSS.banner(plan.topology? ? 'planned: detailed HVAC (topology).' : 'planned: create_typical HVAC (fallback).'))
+      end
       logger.info('')
     end
 

@@ -31,4 +31,17 @@ module BOSS
     right = [BANNER_WIDTH - left - inner.length, 5].max
     ('+' * left) + inner + ('+' * right)
   end
+
+  # Runs the block with BOSS_logger showing only warnings and errors, for lookups whose info lines a
+  # later populate block repeats. Restores the level afterwards.
+  def self.quietly
+    logger = self.BOSS_logger
+    level = logger.level
+    logger.level = [level, Logger::WARN].max
+    begin
+      yield
+    ensure
+      logger.level = level
+    end
+  end
 end

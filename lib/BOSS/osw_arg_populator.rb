@@ -314,12 +314,18 @@ class OSWArgPopulator
     # Add args
     # -  __SKIP__
     set_measure_argument.call("__SKIP__", false)
-    { 'window_pane_type' => window_pane_type, 'u_value_ip' => fenestration_u_factor,
-      'shgc' => solar_heat_gain_coefficient, 'vlt' => visible_transmittance }.each do |name, value|
-      BOSS.BOSS_logger.info("|\t- setting arg '#{name}'...")
-      BOSS.BOSS_logger.info("|\t  set to #{value}")
-      set_measure_argument.call(name, value)
-    end
+    BOSS.BOSS_logger.info("|\t- setting arg 'window_pane_type'...")
+    BOSS.BOSS_logger.info("|\t  set to #{window_pane_type}")
+    set_measure_argument.call("window_pane_type", window_pane_type)
+    BOSS.BOSS_logger.info("|\t- setting arg 'u_value_ip'...")
+    BOSS.BOSS_logger.info("|\t  set to #{fenestration_u_factor}")
+    set_measure_argument.call("u_value_ip", fenestration_u_factor)
+    BOSS.BOSS_logger.info("|\t- setting arg 'shgc'...")
+    BOSS.BOSS_logger.info("|\t  set to #{solar_heat_gain_coefficient}")
+    set_measure_argument.call("shgc", solar_heat_gain_coefficient)
+    BOSS.BOSS_logger.info("|\t- setting arg 'vlt'...")
+    BOSS.BOSS_logger.info("|\t  set to #{visible_transmittance}")
+    set_measure_argument.call("vlt", visible_transmittance)
 
     BOSS.BOSS_logger.info('++++++++++++++++++++++++++++++++++ populated. +++++++++++++++++++++++++++++++++++++++')
     BOSS.BOSS_logger.info('')

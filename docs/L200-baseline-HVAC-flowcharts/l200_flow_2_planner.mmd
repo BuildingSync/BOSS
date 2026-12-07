@@ -20,5 +20,5 @@ flowchart TD
   OK -- yes --> SIZE["add_sizing_and_recovery:<br/>steps: conditioning → ventilation →<br/>apply_standard_hvac_sizing_and_efficiency(template)<br/>→ ComStock recovery (audited recovery only)<br/>→ modify_existing_heat_recovery latent 0<br/>(audited HRV only)"]
   SIZE --> TOPO(["Plan :topology with steps and notes<br/>(kitchen/dining sentence for per_zone recovery hosts)"])
   FB(["Plan :fallback with reason messages and notes"])
-  TOPO --> LOG(["log_plan: one planning block on BOSS.BOSS_logger<br/>'- stage...' line per stage, matched records,<br/>note: lines in the matching stage (policy/approximation WARN, doc INFO),<br/>fallback reasons in the stopping stage<br/>(INFO for no HVACSystems or family-level data only, else WARN),<br/>'planned: detailed HVAC (topology).' or<br/>'planned: create_typical HVAC (fallback).'"])
+  TOPO --> LOG(["log_plan: one planning block on BOSS.BOSS_logger<br/>'- stage...' line per stage, matched records,<br/>note: lines in the matching stage (policy/approximation WARN, doc INFO),<br/>fallback reasons in the stopping stage<br/>(INFO when no HVACSystem is left to plan or the file<br/>has only family-level data, else WARN),<br/>'planned: detailed HVAC (topology).' or<br/>'planned: create_typical HVAC (fallback).'"])
   FB --> LOG

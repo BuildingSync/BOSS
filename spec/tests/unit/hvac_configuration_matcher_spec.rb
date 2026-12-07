@@ -94,7 +94,7 @@ RSpec.describe BOSS::HvacConfigurationMatcher do
 
   describe 'exact matches' do
     exact_cases.each do |configuration, (measure, args)|
-      it "selects #{measure} for #{configuration}" do
+      it "matches #{measure} for #{configuration}" do
         results = match_from(system_xml.call(**args))
         expect(results.length).to eq(1)
         result = results.first
@@ -284,14 +284,14 @@ RSpec.describe BOSS::HvacConfigurationMatcher do
                 .sub('</Deliveries>', "#{ventilation_delivery}</Deliveries>")
     end
 
-    it 'selects PTAC plus DOAS as separate results' do
+    it 'matches PTAC plus DOAS as separate results' do
       results = match_from(with_ventilation.call(other.call(mechanical.call('Dedicated outdoor air system'))))
       expect(results.map { |r| [r.status, r.measure] }).to eq([[:match, 'hvac_ptac'], [:match, 'hvac_doas']])
       expect(results.last.group_key).to eq([:other, 'O-1'])
       expect(results.last.record_ids).to eq(['O-1', 'D-V'])
     end
 
-    it 'selects ventilation only for supply-only ventilation' do
+    it 'matches ventilation only for supply-only ventilation' do
       results = match_from(with_ventilation.call(other.call(mechanical.call('Supply only'))))
       expect(results.last).to have_attributes(status: :match, measure: 'hvac_ventilation_only')
     end
@@ -508,7 +508,7 @@ RSpec.describe BOSS::HvacConfigurationMatcher do
     conditioning_link = '<LinkedDeliveryIDs><LinkedDeliveryID IDref="D-1"/></LinkedDeliveryIDs>'
     notes = ->(results) { results.reject(&:blocking?).map { |r| [r.status, r.basis] } }
 
-    it 'still selects conditioning deliveries linked by VentilationType None, as a non-blocking note' do
+    it 'still matches conditioning deliveries linked by VentilationType None, as a non-blocking note' do
       results = match_from(with_ventilation.call(other.call(mechanical.call('None'), links: conditioning_link)))
       expect(results.map(&:status)).to eq([:match, :missing_input, :no_hvac])
       expect(results.first.measure).to eq('hvac_ptac')
@@ -516,7 +516,7 @@ RSpec.describe BOSS::HvacConfigurationMatcher do
       expect(results[1].blocking?).to be true
     end
 
-    it 'still selects conditioning deliveries linked by an untyped ventilation record, as a non-blocking note' do
+    it 'still matches conditioning deliveries linked by an untyped ventilation record, as a non-blocking note' do
       untyped = '<MechanicalVentilation><DemandControlVentilation>false</DemandControlVentilation></MechanicalVentilation>'
       results = match_from(with_ventilation.call(other.call(untyped, links: conditioning_link)))
       expect(results.first).to have_attributes(status: :match, measure: 'hvac_ptac')
@@ -622,7 +622,7 @@ RSpec.describe BOSS::HvacConfigurationMatcher do
       end
     end
 
-    it 'still selects conditioning deliveries linked by integrated outdoor air records, as non-blocking notes' do
+    it 'still matches conditioning deliveries linked by integrated outdoor air records, as non-blocking notes' do
       integrated = other.call(mechanical.call('Supply only'), links: conditioning_link,
                                                               integration: 'Integrated with central air distribution')
       second = integrated[%r{<OtherHVACSystem .*</OtherHVACSystem>}].sub('O-1', 'O-2')

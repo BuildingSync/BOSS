@@ -1023,4 +1023,45 @@ RSpec.describe BOSS::BaselineHvacPlanner do
     expect(plan.status).to eq(:topology), plan.messages.join("\n")
     expect(plan.steps.first[:arguments]).to include(topology_measure: 'hvac_packaged_rooftop_heat_pump', operation: 'create')
   end
+
+  describe 'planning log' do
+    let(:log) { StringIO.new }
+
+    before do
+      logger = Logger.new(log)
+      logger.formatter = proc { |severity, _time, _progname, message| "#{severity[0]} #{message}\n" }
+      allow(BOSS).to receive(:BOSS_logger).and_return(logger)
+    end
+
+    def lines = log.string.lines.map(&:chomp)
+
+    it 'names the measure that proposes each excluded system, and include_system_ids' do
+      path = File.expand_path('../../files/v2.7.0/example-smalloffice-level2.xml', __dir__)
+      doc = REXML::Document.new(File.read(path), ignore_whitespace_nodes: :all)
+      systems = REXML::XPath.first(doc, "//*[local-name()='HVACSystems']")
+      prefix = systems.prefix.empty? ? '' : "#{systems.prefix}:"
+      existing = described_class._system_ids(systems)
+      systems.add_element("#{prefix}HVACSystem", 'ID' => 'Proposed-HVAC')
+      measure = systems.parent.parent.add_element("#{prefix}Measures").add_element("#{prefix}Measure", 'ID' => 'M-1')
+      ["#{prefix}TypeOfMeasure", "#{prefix}ModificationRetrocommissions", "#{prefix}ModificationRetrocommissioning"]
+        .reduce(measure) { |parent, name| parent.add_element(name) }
+        .add_element("#{prefix}ModifiedSystem", 'IDref' => 'Proposed-HVAC')
+
+      described_class.new.plan(systems, 'DOE Ref 1980-2004', include_system_ids: existing,
+                                                             exclude_system_ids: described_class.proposed_system_ids(systems))
+
+      expect(lines).to include("I |\t- excluding proposed systems...",
+                               "I |\t  excluded Proposed-HVAC (ModifiedSystem in M-1; not in include_system_ids)")
+    end
+
+    it 'ends the block with the error when a stage raises' do
+      step_builder = instance_double(BOSS::HvacStepBuilder)
+      allow(step_builder).to receive(:build).and_raise(ArgumentError, 'unsupported operation')
+      planner = described_class.new(matcher: instance_double(BOSS::HvacConfigurationMatcher, match: [result.call]), step_builder:)
+
+      expect { planner.plan(hvac_systems, '90.1-2019') }.to raise_error(ArgumentError, 'unsupported operation')
+      expect(lines).to include("I |\t- building steps...", "E |\t  planning failed: ArgumentError: unsupported operation")
+      expect(lines.last(2)).to match [a_string_including(' planning failed. '), 'I ']
+    end
+  end
 end

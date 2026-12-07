@@ -133,7 +133,7 @@ RSpec.describe 'Heating with terminal cooling' do
 
   def match_systems(systems) = BOSS::HvacConfigurationMatcher.new.match(systems)
 
-  it 'selects one match from standard elements, plus a non-blocking note for the untyped ventilation record' do
+  it 'finds one match from standard elements, plus a non-blocking note for the untyped ventilation record' do
     results = match_systems(hvac_systems(l200_path))
     expect(results.length).to eq 2
     result, note = results

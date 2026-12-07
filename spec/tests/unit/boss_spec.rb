@@ -394,7 +394,10 @@ RSpec.describe BOSS::Boss do
       planning = index_of(lines, ' planning baseline HVAC ')
       planned = index_of(lines, ' planned: detailed HVAC (topology). ')
       expect(lines[planning]).to start_with('I +++++').and end_with('+++++')
-      expect(lines[planning + 1, 2]).to eq ["I |\t- checking inputs...", "I |\t  1 HVACSystem; template 90.1-2019 (supported)"]
+      # The reader's building-type and template lookups are not logged before the block.
+      expect(lines[...planning]).to be_empty
+      expect(lines[planning + 1, 3]).to eq ["I |\t- checking inputs...", "I |\t  1 HVACSystem; template 90.1-2019 (supported)",
+                                            "I |\t  building type: MediumOffice"]
       block = lines[planning..planned]
       expect(block).to include("I |\t- excluding proposed systems...", "I |\t- matching HVAC records...",
                                "I |\t- grouping configurations...", "I |\t- checking compatibility...",
@@ -430,7 +433,7 @@ RSpec.describe BOSS::Boss do
       planned = index_of(lines, ' planned: create_typical HVAC (fallback). ')
       expect(lines[planning..planned]).to include(
         "I |\t- matching HVAC records...",
-        "I |\t|\t- HVACSystem-1: (missing_input)",
+        "I |\t|\t- HVACSystem-1: no configuration (missing_input)",
         "I |\t  HVACSystem-1 (missing_input): Only family-level data (Packaged Rooftop Air Conditioner); " \
         'detailed records are required to select a topology.'
       )

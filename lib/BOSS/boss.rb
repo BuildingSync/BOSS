@@ -87,8 +87,13 @@ module BOSS
 
     def plan_baseline_hvac(bsync_reader, allow_approximations: true)
       hvac_systems = bsync_reader.get_hvac_systems_xml
-      BaselineHvacPlanner.new(allow_approximations:, building_type: baseline_building_type(bsync_reader))
-                         .plan(hvac_systems, bsync_reader.get_standard_template,
+      # The create_bar and create_typical populate blocks log these lookups; keep them out of the log
+      # here, so planning prints only its own block. The planner logs the building type and template.
+      building_type, standards_template = BOSS.quietly do
+        [baseline_building_type(bsync_reader), bsync_reader.get_standard_template]
+      end
+      BaselineHvacPlanner.new(allow_approximations:, building_type:)
+                         .plan(hvac_systems, standards_template,
                                exclude_system_ids: BaselineHvacPlanner.proposed_system_ids(hvac_systems),
                                building: bsync_reader.building_xml)
     end
@@ -99,8 +104,7 @@ module BOSS
     def baseline_building_type(bsync_reader)
       building_type = bsync_reader.get_building_type_and_bar_division_method&.first
       building_type.is_a?(String) ? building_type : nil
-    rescue StandardError => e
-      BOSS.BOSS_logger.debug("BOSS.Boss: no building type for HVAC planning: #{e.message}")
+    rescue StandardError
       nil
     end
 
