@@ -103,6 +103,17 @@ RSpec.describe BOSS::BaselineHvacPlanner do
     expect(plan.messages.join("\n")).to match(/Section S-1.*only whole-building premises/)
   end
 
+  it 'falls back for a furnace + PTAC pair whose furnace has a VAV-no-reheat terminal, naming the row and delivery' do
+    path = File.expand_path('../../files/v2.7.0/l200_hvac/Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml', __dir__)
+    doc = REXML::Document.new(File.read(path), ignore_whitespace_nodes: :all)
+    air = REXML::XPath.first(doc, "//*[@ID='Delivery-44989380']//*[local-name()='CentralAirDistribution']")
+    air.add_element('auc:TerminalUnit').text = 'VAV terminal box not fan powered no reheat'
+    plan = described_class.new.plan(REXML::XPath.first(doc, "//*[local-name()='HVACSystems']"), '90.1-2019')
+
+    expect(plan.status).to eq(:fallback)
+    expect(plan.messages.join("\n")).to include('VAV without terminal reheat (not_mappable)', 'heating delivery Delivery-44989380')
+  end
+
   it 'keeps different measure arguments as separate configurations' do
     results = [['D-1', 'NaturalGas'], ['D-2', 'Electricity']].map do |id, fuel|
       result.call(measure: 'hvac_packaged_rooftop_heat_pump', group_key: [:delivery, id])

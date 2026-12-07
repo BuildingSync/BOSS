@@ -9,6 +9,7 @@
 require 'rexml/document'
 require 'BOSS/hvac_topology_selector'
 require 'BOSS/hvac_target_binder'
+require 'BOSS/premises_scope'
 
 module BOSS
   # Decides whether the baseline builds HVAC from split topology measures or keeps
@@ -162,43 +163,10 @@ module BOSS
     end
 
     # @return [Array<Hash>] premises, or one Building premise when Section links cover the building
-    def self.normalize_premises(premises, document)
-      linked_buildings = premises.select { |premise| premise[:type] == 'Building' }
-      if linked_buildings.length == 1 && premises.length > 1
-        # A Building link already covers that building's Sections.
-        building_id = linked_buildings.first[:id]
-        section_ids = REXML::XPath.match(document, "//*[local-name()='Building'][@ID='#{building_id}']" \
-                                                   "/*[local-name()='Sections']/*[local-name()='Section']/@ID").map(&:value)
-        others = premises - linked_buildings
-        return linked_buildings if others.all? { |premise| premise[:type] == 'Section' && section_ids.include?(premise[:id]) }
-      end
-      building_id = covered_building_id(premises, document)
-      building_id ? [{ type: 'Building', id: building_id }] : premises
-    end
+    def self.normalize_premises(premises, document) = PremisesScope.normalize(premises, document)
 
-    # @return [String, nil] the building ID when every premise is a Section of the one
-    #   building and they include its 'Whole building' section or all of its other
-    #   non-empty sections
-    def self.covered_building_id(premises, document)
-      return nil if premises.empty? || !premises.all? { |premise| premise[:type] == 'Section' }
-
-      buildings = REXML::XPath.match(document, "//*[local-name()='Building'][@ID]")
-      return nil if buildings.length != 1
-
-      sections = REXML::XPath.match(buildings.first, "*[local-name()='Sections']/*[local-name()='Section'][@ID]")
-      section_ids = sections.map { |section| section.attributes['ID'] }
-      linked = premises.map { |premise| premise[:id] }
-      return nil if !(linked - section_ids).empty?
-
-      whole, parts = sections.partition do |section|
-        REXML::XPath.first(section, "*[local-name()='SectionType']")&.text == 'Whole building'
-      end
-      whole_linked = whole.any? { |section| linked.include?(section.attributes['ID']) }
-      parts_linked = !parts.empty? && parts.all? do |section|
-        section.elements.empty? || linked.include?(section.attributes['ID'])
-      end
-      whole_linked || parts_linked ? buildings.first.attributes['ID'] : nil
-    end
+    # @return [String, nil] the building ID when the Section premises cover the one building (see PremisesScope)
+    def self.covered_building_id(premises, document) = PremisesScope.covered_building_id(premises, document)
 
     private
 

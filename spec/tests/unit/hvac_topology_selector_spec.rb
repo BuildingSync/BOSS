@@ -225,6 +225,14 @@ RSpec.describe BOSS::HvacTopologySelector do
       end
     end
 
+    it 'names a cooling-only PTAC ahead of the generic row, which keeps fan coils, VRF and radiant' do
+      ptac = select_from(system_xml.call(delivery: '<ZoneEquipment/>', heating: no_heating,
+                                         cooling: dx.call('Packaged terminal air conditioner (PTAC)'))).first
+      expect([ptac.status, ptac.configuration]).to eq([:not_mappable, 'Cooling-only PTAC'])
+      four_pipe = select_from(system_xml.call(delivery: fan_coil.call('Fan coil 4 pipe'), heating: no_heating, cooling: chilled_water)).first
+      expect([four_pipe.status, four_pipe.configuration]).to eq([:not_mappable, 'Heating-only or cooling-only paired system'])
+    end
+
     it 'reports family-only data as missing input' do
       result = select_from('<PrincipalHVACSystemType>Packaged Rooftop Air Conditioner</PrincipalHVACSystemType>').first
       expect(result.status).to eq(:missing_input)
@@ -440,7 +448,7 @@ RSpec.describe BOSS::HvacTopologySelector do
       expect(results.first).to have_attributes(status: :match, measure: 'hvac_packaged_rooftop_heat_pump')
       expect(results.last).to have_attributes(status: :missing_input, blocking: false, basis: :policy,
                                               configuration: 'Economizer-only delivery', record_ids: ['E-1', 'D-1'])
-      expect(results.last.messages.join).to include("read as D-1's controls", 'line 94')
+      expect(results.last.messages.join).to include("read as D-1's controls", 'line 95')
     end
 
     it 'blocks an economizer-only delivery when approximations are off, saying how to fix the file' do
@@ -453,6 +461,13 @@ RSpec.describe BOSS::HvacTopologySelector do
       body = with_economizer.call.sub('<CoolingSourceID IDref="CS-1"/></Delivery><', '</Delivery><')
       results = select_from(body)
       expect(results.find { |r| r.record_ids.first == 'E-1' }).to have_attributes(status: :missing_input, blocking: nil)
+    end
+
+    it 'folds an economizer-only delivery into a central delivery with the same single source, naming the missing side' do
+      body = with_economizer.call.gsub('<HeatingSourceID IDref="HS-1"/>', '')
+      results = select_from(body).select { |r| r.record_ids.first == 'E-1' }
+      expect(results.map { |r| [r.status, r.blocking, r.basis, r.record_ids] }).to eq([[:missing_input, false, :policy, ['E-1', 'D-1']]])
+      expect(results.first.messages.join).to include('and the same cooling source and no heating source, as central delivery D-1,')
     end
 
     {
@@ -720,6 +735,14 @@ RSpec.describe BOSS::HvacTopologySelector do
     it 'gives every exact match row the checks the selector calls' do
       rows = described_class::DELIVERY_RULES.select { |rule| rule[:status] == :match }
       expect(rows.reject { |rule| rule.key?(:absent) && rule.key?(:guards) }).to be_empty
+    end
+
+    it 'gives every pairing half its checks, and supersedes only reject rows' do
+      halves = described_class::TERMINAL_COOLING_HALVES
+      # Heating halves in the order a heating-only delivery is tried, then the cooling half.
+      expect(halves.keys).to eq ['central_gas_furnace', 'electric_baseboard', 'hot_water_baseboard', :cooling]
+      expect(halves.values.reject { |half| [:required, :supersedes, :absent, :guards].all? { |key| half.key?(key) } }).to be_empty
+      expect(halves.values.flat_map { |half| half[:supersedes].keys } - described_class::NOT_MAPPABLE_DELIVERY.map(&:first)).to be_empty
     end
   end
 end
