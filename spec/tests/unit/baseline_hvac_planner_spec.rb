@@ -14,6 +14,62 @@ require 'BOSS/constants'
 require 'json'
 require 'openstudio-standards'
 
+# Fixtures and premises edits for the planner's modeled-building examples, which plan BuildingSync
+# files whose other Buildings do not change which building BOSS models.
+module ModeledBuildingPlanBuilder
+  NAMESPACE = 'http://buildingsync.net/schemas/bedes-auc/2019'
+  MODELED = 'Building-Small-Office-Prototype'
+  B2_FULL = "<Building ID='Building-2'><OccupancyClassification>Office</OccupancyClassification>" \
+            "<Sections><Section ID='Section-B2'><SectionType>Space function</SectionType></Section></Sections></Building>"
+  SITE2 = "<Site ID='Site-2'><Buildings>#{B2_FULL}</Buildings></Site>".freeze
+
+  def load_fixture(name = 'l200_ptac.xml')
+    path = File.expand_path("../../files/v2.7.0/l200_hvac/#{name}", __dir__)
+    REXML::Document.new(File.read(path), ignore_whitespace_nodes: :all)
+  end
+
+  # XPath by local name: each capitalized path step becomes *[local-name()='Step'].
+  def find(node, path) = REXML::XPath.first(node, path.gsub(/\b([A-Z][A-Za-z]+)\b(?![('])/) { "*[local-name()='#{Regexp.last_match(1)}']" })
+
+  def find_all(node, path) = REXML::XPath.match(node, path.gsub(/\b([A-Z][A-Za-z]+)\b(?![('])/) { "*[local-name()='#{Regexp.last_match(1)}']" })
+
+  def element(xml) = REXML::Document.new("<r xmlns='#{NAMESPACE}'>#{xml}</r>", ignore_whitespace_nodes: :all).root.elements.to_a.first
+
+  # Adds a Building to the first Site, after its Buildings or (first: true) before them.
+  def add_building(doc, xml, first: false)
+    buildings = find(doc, '//Site/Buildings')
+    first ? buildings.unshift(element(xml)) : buildings.add_element(element(xml))
+  end
+
+  def add_site(doc, xml) = find(doc, '//Facility/Sites').add_element(element(xml))
+
+  def set_premises(node, inner)
+    node.elements.delete(find(node, 'LinkedPremises')) while find(node, 'LinkedPremises')
+    node.add_element(element("<LinkedPremises>#{inner}</LinkedPremises>"))
+  end
+
+  def building_link(id) = "<Building><LinkedBuildingID IDref='#{id}'/></Building>"
+
+  def section_links(*ids) = "<Section>#{ids.map { |id| "<LinkedSectionID IDref='#{id}'/>" }.join}</Section>"
+
+  def site_link(id) = "<Site><LinkedSiteID IDref='#{id}'/></Site>"
+
+  def facility_link(id) = "<Facility><LinkedFacilityID IDref='#{id}'/></Facility>"
+
+  # Adds a copy of the fixture's PTAC HVACSystem-1 with fresh IDs (HVACSystem-2), linked to premises.
+  def add_twin(doc, premises)
+    xml = find(doc, '//HVACSystem').to_s.gsub(/\b(HVACSystem|HeatingSource|CoolingSource|Delivery)-1\b/, '\\1-2')
+    twin = find(doc, '//HVACSystems').add_element(element(xml))
+    set_premises(twin, premises)
+  end
+
+  # Plans as boss.rb does (plan_baseline_hvac).
+  def plan_as_boss(doc)
+    reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+    BOSS::BaselineHvacPlanner.new.plan(reader.get_hvac_systems_xml, reader.get_standard_template, building: reader.building_xml)
+  end
+end
+
 RSpec.describe BOSS::BaselineHvacPlanner do
   building = [{ type: 'Building', id: 'B-1' }]
   # A selector Result double; any Result member may be overridden (air_loop included).
@@ -190,11 +246,10 @@ RSpec.describe BOSS::BaselineHvacPlanner do
 
   it 'falls back for a building-linked PTAC in an HVACSystems fragment, which has no Building BOSS can model' do
     systems = REXML::Document.new(ptac_xml).root
-    match = BOSS::HvacTopologySelector.new.select(systems).first
     plan = described_class.new.plan(systems, '90.1-2019')
 
     expect(plan.status).to eq(:fallback)
-    expect(plan.messages).to eq(["#{match.configuration} (HVACSystem #{match.hvac_system_id}) links Building B-1, but the file has no " \
+    expect(plan.messages).to eq(['Packaged Terminal Air Conditioner (HVACSystem HVAC-1) links Building B-1, but the file has no ' \
                                  'Building that BOSS can model (the first Building in the first Site of the first Facility must exist ' \
                                  'and have an ID).'])
   end
@@ -293,63 +348,12 @@ RSpec.describe BOSS::BaselineHvacPlanner do
   end
 
   # Plans BuildingSync files whose other Buildings do not change which building BOSS models.
-  describe 'modeled building' do
-    namespace = 'http://buildingsync.net/schemas/bedes-auc/2019'
-    modeled = 'Building-Small-Office-Prototype'
-    b2_full = "<Building ID='Building-2'><OccupancyClassification>Office</OccupancyClassification>" \
-              "<Sections><Section ID='Section-B2'><SectionType>Space function</SectionType></Section></Sections></Building>"
-    # Messages for premises that name anything other than the modeled building (item 3).
-    only = "BOSS models only Building #{modeled} (the first Building in the first Site of the first Facility)"
-    ptac = 'Packaged Terminal Air Conditioner (HVACSystem HVACSystem-1)'
-    site2 = "<Site ID='Site-2'><Buildings>#{b2_full}</Buildings></Site>"
+  describe 'modeled building: topology' do
+    include ModeledBuildingPlanBuilder
 
-    def load_fixture(name = 'l200_ptac.xml')
-      path = File.expand_path("../../files/v2.7.0/l200_hvac/#{name}", __dir__)
-      REXML::Document.new(File.read(path), ignore_whitespace_nodes: :all)
-    end
-
-    # XPath by local name: each capitalized path step becomes *[local-name()='Step'].
-    def find(node, path) = REXML::XPath.first(node, path.gsub(/\b([A-Z][A-Za-z]+)\b(?![('])/) { "*[local-name()='#{Regexp.last_match(1)}']" })
-
-    def find_all(node, path) = REXML::XPath.match(node, path.gsub(/\b([A-Z][A-Za-z]+)\b(?![('])/) { "*[local-name()='#{Regexp.last_match(1)}']" })
-
-    define_method(:element) do |xml|
-      REXML::Document.new("<r xmlns='#{namespace}'>#{xml}</r>", ignore_whitespace_nodes: :all).root.elements.to_a.first
-    end
-
-    # Adds a Building to the first Site, after its Buildings or (first: true) before them.
-    def add_building(doc, xml, first: false)
-      buildings = find(doc, '//Site/Buildings')
-      first ? buildings.unshift(element(xml)) : buildings.add_element(element(xml))
-    end
-
-    def add_site(doc, xml) = find(doc, '//Facility/Sites').add_element(element(xml))
-
-    def set_premises(node, inner)
-      node.elements.delete(find(node, 'LinkedPremises')) while find(node, 'LinkedPremises')
-      node.add_element(element("<LinkedPremises>#{inner}</LinkedPremises>"))
-    end
-
-    def building_link(id) = "<Building><LinkedBuildingID IDref='#{id}'/></Building>"
-
-    def section_links(*ids) = "<Section>#{ids.map { |id| "<LinkedSectionID IDref='#{id}'/>" }.join}</Section>"
-
-    def site_link(id) = "<Site><LinkedSiteID IDref='#{id}'/></Site>"
-
-    def facility_link(id) = "<Facility><LinkedFacilityID IDref='#{id}'/></Facility>"
-
-    # Adds a copy of the fixture's PTAC HVACSystem-1 with fresh IDs (HVACSystem-2), linked to premises.
-    def add_twin(doc, premises)
-      xml = find(doc, '//HVACSystem').to_s.gsub(/\b(HVACSystem|HeatingSource|CoolingSource|Delivery)-1\b/, '\\1-2')
-      twin = find(doc, '//HVACSystems').add_element(element(xml))
-      set_premises(twin, premises)
-    end
-
-    # Plans as boss.rb does (plan_baseline_hvac).
-    def plan_as_boss(doc)
-      reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
-      BOSS::BaselineHvacPlanner.new.plan(reader.get_hvac_systems_xml, reader.get_standard_template, building: reader.building_xml)
-    end
+    modeled = ModeledBuildingPlanBuilder::MODELED
+    b2_full = ModeledBuildingPlanBuilder::B2_FULL
+    site2 = ModeledBuildingPlanBuilder::SITE2
 
     {
       'an empty Building B-2 in the same Site, with the PTAC on Section-office' => lambda do |spec|
@@ -445,6 +449,17 @@ RSpec.describe BOSS::BaselineHvacPlanner do
       expect(plan.steps.map { |step| step[:measure_dir_name] }.last(2))
         .to eq(['apply_standard_hvac_sizing_and_efficiency', 'upgrade_hvac_exhaust_air_energy_or_heat_recovery'])
     end
+  end
+
+  # Premises that name anything other than the modeled building fall back before binding (item 3).
+  describe 'modeled building: fallback' do
+    include ModeledBuildingPlanBuilder
+
+    modeled = ModeledBuildingPlanBuilder::MODELED
+    b2_full = ModeledBuildingPlanBuilder::B2_FULL
+    site2 = ModeledBuildingPlanBuilder::SITE2
+    only = "BOSS models only Building #{modeled} (the first Building in the first Site of the first Facility)"
+    ptac = 'Packaged Terminal Air Conditioner (HVACSystem HVACSystem-1)'
 
     it 'does not read another Building plus its own Section as a whole building, and names both' do
       doc = load_fixture.tap do |d|

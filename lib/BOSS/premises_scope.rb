@@ -117,11 +117,10 @@ module BOSS
     def self.covered_building_id(premises, document, building: modeled_building(document))
       return nil if building.nil? || premises.empty? || !premises.all? { |premise| premise[:type] == 'Section' }
 
-      sections = REXML::XPath.match(building.element, "*[local-name()='Sections']/*[local-name()='Section'][@ID]")
-      section_ids = sections.map { |section| section.attributes['ID'] }
       linked = premises.map { |premise| premise[:id] }
-      return nil if !(linked - section_ids).empty?
+      return nil if !(linked - building.section_ids).empty?
 
+      sections = REXML::XPath.match(building.element, "*[local-name()='Sections']/*[local-name()='Section'][@ID]")
       whole, parts = sections.partition do |section|
         REXML::XPath.first(section, "*[local-name()='SectionType']")&.text == 'Whole building'
       end

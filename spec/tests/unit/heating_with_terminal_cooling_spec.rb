@@ -1200,6 +1200,19 @@ RSpec.describe 'Heating with terminal cooling: the modeled building' do
 
   def plan(systems) = BOSS::BaselineHvacPlanner.new.plan(systems, '90.1-2019')
 
+  # Site-1 also holds B-2, so it stays a Site, which is taken to share every building (_terminal_cooling_overlap).
+  it 'blocks a pair on a Site that holds two buildings beside a Section pair, on overlapping premises' do
+    systems = facility(system('H-1', [electric('HS-E1'), electric('HS-E2'), ptac_source('CS-P1'), ptac_source('CS-P2')],
+                              [baseboard('D-B1', 'HS-E1', ['Site', 'Site-1']), ptac('D-P1', 'CS-P1', ['Site', 'Site-1']),
+                               baseboard('D-B2', 'HS-E2', sa), ptac('D-P2', 'CS-P2', sa)]),
+                       extra_building: true)
+    results = select(systems)
+    expect(results.map { |r| [r.status, r.record_ids] }).to eq [[:conflicting_input, ['D-B1', 'D-P1', 'D-B2', 'D-P2']]]
+    expect(results.first.messages.first)
+      .to include('the pairs D-B1 with D-P1 (Site Site-1); D-B2 with D-P2 (Section S-A) serve overlapping premises')
+    expect(plan(systems).status).to eq :fallback
+  end
+
   it 'pairs a Site-linked heating delivery with a Building-linked PTAC, since the one-building Site-1 reads as Building B-1' do
     systems = facility(system('H-1', [electric('HS-E'), ptac_source('CS-P')],
                               [baseboard('D-B', 'HS-E', ['Site', 'Site-1']), ptac('D-P', 'CS-P', building)]))
