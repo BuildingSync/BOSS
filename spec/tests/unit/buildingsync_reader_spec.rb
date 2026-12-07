@@ -349,6 +349,28 @@ RSpec.describe 'BuildingSyncReader' do
     end
   end
 
+  describe 'building_xml should' do
+    def parse(path) = REXML::Document.new(File.read(path), ignore_whitespace_nodes: :all)
+
+    it 'return the first Building element' do
+      doc = parse(File.expand_path('../../files/v2.7.0/example-smalloffice-level2.xml', __dir__))
+      reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+      expect(reader.building_xml).to equal REXML::XPath.first(doc, "//*[local-name()='Building']")
+    end
+
+    it 'agree with PremisesScope.modeled_building on every v2.7.0 example' do
+      require 'BOSS/premises_scope'
+      paths = Dir.glob(File.expand_path('../../files/v2.7.0/**/*.xml', __dir__)).sort
+                 .reject { |path| File.basename(path) == 'Example - Invalid Schema.xml' }
+      expect(paths).not_to be_empty
+      disagreeing = paths.reject do |path|
+        doc = parse(path)
+        BOSS::PremisesScope.modeled_building(doc)&.element.equal?(BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).building_xml)
+      end
+      expect(disagreeing).to eq []
+    end
+  end
+
   describe 'get_total_installed_power should' do
     def wrap_in_systems(xml)
       <<~XML

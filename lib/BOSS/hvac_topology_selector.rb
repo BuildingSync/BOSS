@@ -742,8 +742,11 @@ module BOSS
     end
 
     # @param hvac_systems [REXML::Element] an HVACSystems element (or any parent of HVACSystem elements)
+    # @param building [PremisesScope::ModeledBuilding, REXML::Element, nil] the building BOSS models, for
+    #   premises scope; defaults to the first Facility / Site / Building of hvac_systems' document; nil means none
     # @return [Array<Result>]
-    def select(hvac_systems)
+    def select(hvac_systems, building: PremisesScope.modeled_building(hvac_systems))
+      @building = PremisesScope::ModeledBuilding.coerce(building)
       unpaired = []
       results = Context.nodes(hvac_systems, 'HVACSystem').flat_map { |sys| _select_system(sys, unpaired) }
       _cross_system_hints(unpaired)
@@ -878,7 +881,7 @@ module BOSS
     #   ({ kind:, key: } by delivery ID)
     def _heating_with_terminal_cooling(sys, deliveries, index, consumed = [])
       contexts = deliveries.map { |d| Context.new(sys, d, index) }
-      key = contexts.to_h { |x| [x, PremisesScope.key(_premises(x.d, sys), sys.document)] }.to_proc
+      key = contexts.to_h { |x| [x, _scope_key(_premises(x.d, sys), sys)] }.to_proc
       halves = contexts.to_h { |x| [x, _terminal_cooling_half(x)] }
       # A candidate with its own conflicts is left to _select_delivery, which reports them; one with
       # no premises cannot be matched.
@@ -915,7 +918,7 @@ module BOSS
       consumed = consumed.filter_map do |delivery, records|
         x = Context.new(sys, delivery, index)
         half = _terminal_cooling_half(x)
-        [x, half.first, PremisesScope.key(_premises(delivery, sys), sys.document), records] if half
+        [x, half.first, _scope_key(_premises(delivery, sys), sys), records] if half
       end
       near = contexts.filter_map { |x| (found = _terminal_cooling_near(x, halves[x])) && [x, *found] }
       hints = _terminal_cooling_hints(sys, key, unscoped, left, near, kept, consumed)
@@ -1077,7 +1080,7 @@ module BOSS
         raw.all? { |p| ['Section', 'Space', 'ThermalZone'].include?(p[:type]) && !PremisesScope.whole_building_section?(p, sys.document) } &&
           raw.map { |p| [p[:type], p[:id]] }.uniq.length == raw.length
       end
-      union = ->(list) { PremisesScope.key(list.flat_map { |x| _premises(x.d, sys) }, sys.document) }
+      union = ->(list) { _scope_key(list.flat_map { |x| _premises(x.d, sys) }, sys) }
       parts.call(heating.map(&:first)) && parts.call(cooling) && union.call(heating.map(&:first)) == union.call(cooling)
     end
 
@@ -1088,7 +1091,7 @@ module BOSS
     def _terminal_cooling_overlap(sys, groups)
       doc = sys.document
       contexts = ->(group) { group.first.map(&:first) + group.last }
-      scope = groups.to_h { |group| [group, PremisesScope.key(contexts.call(group).flat_map { |x| _premises(x.d, sys) }, doc)] }
+      scope = groups.to_h { |group| [group, _scope_key(contexts.call(group).flat_map { |x| _premises(x.d, sys) }, sys)] }
       clusters = []
       groups.each do |group|
         joined = clusters.select { |cluster| cluster.any? { |member| PremisesScope.overlap?(scope[member], scope[group], doc) } }
@@ -1147,7 +1150,12 @@ module BOSS
     # furnace's own Warm Air Furnace match, since the file describes a pairing that BOSS cannot build.
     def _unpaired_terminal_cooling_result(sys, heating, cooling, key)
       contexts = heating.map(&:first) + cooling
-      describe = ->(x) { "#{x.d.attributes['ID']} (#{_scope_text(key.call(x))})" }
+      # Raw premises first when they differ from the key, so a Site link is not shown only as its Building.
+      describe = lambda do |x|
+        scope = key.call(x)
+        raw = _premises(x.d, sys).uniq.sort_by { |p| [p[:type], p[:id]] }
+        "#{x.d.attributes['ID']} (#{raw == scope ? _scope_text(scope) : "#{_scope_text(raw)}, read as #{_scope_text(scope)}"})"
+      end
       repeated = [heating.map { |x, _| key.call(x) }, cooling.map { |x| key.call(x) }].any? { |list| list.uniq.length < list.length }
       lead = if repeated
                'BOSS cannot tell which heating delivery goes with which PTAC delivery: more than one serves the same premises. ' \
@@ -1880,6 +1888,9 @@ module BOSS
       own = _linked_premises(record)
       own.empty? ? _linked_premises(sys) : own
     end
+
+    # PremisesScope.key against the building this select call models.
+    def _scope_key(premises, sys) = PremisesScope.key(premises, sys.document, building: @building)
 
     def _linked_premises(record)
       Context.nodes(record, 'LinkedPremises').flat_map do |linked|

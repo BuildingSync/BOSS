@@ -18,8 +18,8 @@ module BOSS
   # Every binder step resolves to all model zones, so a topology plan allows one
   # conditioning configuration plus, only when it builds no air loop (Result#air_loop nil), one
   # ventilation configuration (DOAS create rejects zones already on an air loop).
-  # Results with the same measure and measure arguments are one configuration. Its
-  # Section links count as whole-building when they cover the building's sections.
+  # Results with the same measure and measure arguments are one configuration.
+  # Premises that cover the modeled building count as that Building (PremisesScope).
   class BaselineHvacPlanner
     SIZING_MEASURE = 'apply_standard_hvac_sizing_and_efficiency'
     VENTILATION_MEASURES = HvacTopologySelector::VENTILATION_MEASURES.values.map(&:last).freeze
@@ -79,8 +79,13 @@ module BOSS
     # @param operation [String] binder operation for the conditioning step; ventilation is always created
     # @param include_system_ids [Array<String>, nil] when given, only these HVACSystems are planned
     # @param exclude_system_ids [Array<String>] HVACSystems left out, such as proposed scenario systems
+    # @param building [PremisesScope::ModeledBuilding, REXML::Element, nil] the building BOSS models; boss.rb
+    #   passes BuildingSyncReader#building_xml; defaults to the same first Facility / Site / Building lookup on
+    #   hvac_systems' document; nil means none
     # @return [Plan] :topology with ordered OSW steps, or :fallback with the reasons
-    def plan(hvac_systems, standards_template, operation: 'create', include_system_ids: nil, exclude_system_ids: [])
+    def plan(hvac_systems, standards_template, operation: 'create', include_system_ids: nil, exclude_system_ids: [],
+             building: PremisesScope.modeled_building(hvac_systems))
+      building = PremisesScope::ModeledBuilding.coerce(building)
       return fallback(['No HVACSystems in the facility.']) if hvac_systems.nil?
 
       if !HvacTargetBinder::STANDARDS_TEMPLATES.include?(standards_template)
@@ -88,7 +93,7 @@ module BOSS
                          "(#{HvacTargetBinder::STANDARDS_TEMPLATES.join(', ')})."])
       end
 
-      results = @selector.select(hvac_systems).select do |result|
+      results = @selector.select(hvac_systems, building:).select do |result|
         (include_system_ids.nil? || include_system_ids.include?(result.hvac_system_id)) &&
           !exclude_system_ids.include?(result.hvac_system_id)
       end
@@ -102,9 +107,14 @@ module BOSS
 
       recovery, results = matches.partition { |result| result.measure == RECOVERY_MEASURE }
       groups = results.group_by { |result| [result.measure, result.measure_arguments || {}] }.values
-                      .map { |members| merge(members, hvac_systems) }
+                      .map { |members| merge(members, hvac_systems, building) }
       ventilation, conditioning = groups.partition { |result| VENTILATION_MEASURES.include?(result.measure) }
-      problems = []
+      recovery_scope = recovery.empty? ? nil : merge(recovery, hvac_systems, building)
+      # Whole-building premises must be the modeled building. Each match is checked on its own premises,
+      # so the message names the HVACSystem to fix; merged groups hold the same offending premises.
+      problems = matches.flat_map do |r|
+        PremisesScope.identity_problems(member_label(r), r.premises || [], hvac_systems.document, building:)
+      end.uniq
       if conditioning.empty?
         only_notes = ventilation.empty? && recovery.empty?
         problems << "Expected one conditioning configuration, found 0#{'; the HVAC records carry only notes' if only_notes}."
@@ -116,7 +126,7 @@ module BOSS
       if !ventilation.empty? && conditioning.length == 1 && !conditioning.first.air_loop.nil?
         problems << ventilation_problem(ventilation.first, conditioning.first)
       end
-      problems += recovery_problems(recovery, results, conditioning, ventilation, hvac_systems) if !recovery.empty?
+      problems += recovery_problems(recovery_scope, recovery, results, conditioning, ventilation, building) if !recovery.empty?
       return fallback(problems, notes) if !problems.empty?
 
       bindings = conditioning.map { |result| [result, @binder.bind(result, operation:, standards_template:)] } +
@@ -155,11 +165,11 @@ module BOSS
       REXML::XPath.match(hvac_systems, "*[local-name()='HVACSystem']/@ID").map(&:value)
     end
 
-    # @return [Array<Hash>] premises, or one Building premise when Section links cover the building
-    def self.normalize_premises(premises, document) = PremisesScope.normalize(premises, document)
+    # @return [Array<Hash>] premises covering the modeled building become that Building (see PremisesScope)
+    def self.normalize_premises(premises, document, **options) = PremisesScope.normalize(premises, document, **options)
 
-    # @return [String, nil] the building ID when the Section premises cover the one building (see PremisesScope)
-    def self.covered_building_id(premises, document) = PremisesScope.covered_building_id(premises, document)
+    # @return [String, nil] the modeled building ID when the Section premises cover it (see PremisesScope)
+    def self.covered_building_id(premises, document, **options) = PremisesScope.covered_building_id(premises, document, **options)
 
     private
 
@@ -176,8 +186,9 @@ module BOSS
     end
 
     # ComStock recovery is model-wide, so it must cover every delivery whose outdoor air the one
-    # conditioning configuration's air loops carry (Result#air_loop), with the same whole-building scope.
-    def recovery_problems(recovery, results, conditioning, ventilation, hvac_systems)
+    # conditioning configuration's air loops carry (Result#air_loop), and both must serve the modeled
+    # Building. recovery_scope is the recovery results merged (merge).
+    def recovery_problems(recovery_scope, recovery, results, conditioning, ventilation, building)
       host = conditioning.first
       return [] if conditioning.length != 1
 
@@ -189,8 +200,8 @@ module BOSS
       if host.air_loop.nil?
         problems << "Recovery ventilation is not supported with #{host.configuration}: it builds no air loop with outdoor air."
       end
-      scope = merge(recovery, hvac_systems).premises
-      if scope != host.premises || scope.length != 1 || scope.first[:type] != 'Building'
+      whole = building && [building.premise]
+      if whole.nil? || recovery_scope.premises != whole || host.premises != whole
         problems << 'Recovery ventilation and conditioning must both serve the whole building.'
       end
       covered = recovery.flat_map { |r| r.record_ids.drop(1).map { |id| [r.hvac_system_id, id] } }
@@ -221,10 +232,10 @@ module BOSS
       end
     end
 
-    def merge(members, hvac_systems)
+    def merge(members, hvac_systems, building)
       merged = members.first.dup
       merged.premises = self.class.normalize_premises(members.flat_map { |member| member.premises || [] }.uniq,
-                                                      hvac_systems.document)
+                                                      hvac_systems.document, building:)
       merged
     end
 
@@ -236,5 +247,7 @@ module BOSS
       label = result.configuration || result.hvac_system_id || 'HVACSystem'
       "#{label} (#{status}): #{messages.join(' ')}"
     end
+
+    def member_label(result) = "#{result.configuration || 'HVACSystem'} (HVACSystem #{result.hvac_system_id})"
   end
 end

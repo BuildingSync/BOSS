@@ -353,8 +353,10 @@ RSpec.describe BOSS::Boss do
       allow(planner).to receive(:plan)
         .and_return(BOSS::BaselineHvacPlanner::Plan.new(status: :fallback, steps: [], messages: []))
 
-      described_class.send(:build_baseline_osw, build_reader('all_measures_applied_example.xml'))
-      expect(planner).to have_received(:plan).with(anything, 'DOE Ref 1980-2004', exclude_system_ids: ['Proposed'])
+      reader = build_reader('all_measures_applied_example.xml')
+      described_class.send(:build_baseline_osw, reader)
+      expect(planner).to have_received(:plan)
+        .with(anything, 'DOE Ref 1980-2004', exclude_system_ids: ['Proposed'], building: reader.building_xml)
     end
 
     it 'does not load scenario planning code' do

@@ -14,6 +14,8 @@ include Math
 
 module BOSS
   class BuildingSyncReader
+    attr_reader :building_xml
+
     def initialize(bsync_doc, epw_file_path, standard_to_be_used)
       @bsync_doc = bsync_doc
       @epw_file_path = epw_file_path

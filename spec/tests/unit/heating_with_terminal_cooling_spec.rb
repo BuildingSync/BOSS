@@ -910,11 +910,13 @@ module PairingCardinalityBuilder
   end
 
   # whole: adds Section S-W, the building's 'Whole building' Section.
-  def facility(*systems, whole: false)
+  # extra_building: adds an empty Building B-2 to Site-1, after the modeled B-1.
+  def facility(*systems, whole: false, extra_building: false)
     sections = ['S-A', 'S-B'].map { |id| "<Section ID=\"#{id}\"><SectionType>Space function</SectionType><FloorAreas/></Section>" }
     sections << '<Section ID="S-W"><SectionType>Whole building</SectionType><FloorAreas/></Section>' if whole
     xml = '<BuildingSync><Facilities><Facility ID="F-1"><Sites><Site ID="Site-1"><Buildings><Building ID="B-1">' \
-          "<Sections>#{sections.join}</Sections></Building></Buildings></Site></Sites><Systems><HVACSystems>#{systems.join}" \
+          "<Sections>#{sections.join}</Sections></Building>#{'<Building ID="B-2"/>' if extra_building}</Buildings></Site></Sites>" \
+          "<Systems><HVACSystems>#{systems.join}" \
           '</HVACSystems></Systems></Facility></Facilities></BuildingSync>'
     REXML::XPath.first(REXML::Document.new(xml), "//*[local-name()='HVACSystems']")
   end
@@ -1067,13 +1069,6 @@ RSpec.describe 'Heating with terminal cooling: pairing cardinality' do
       },
       'D-B1 with D-P1 (Section S-A); D-B2 with D-P2 (Building B-1)'
     ],
-    'a Site pair and a Facility pair' => [
-      lambda { |b|
-        [b.baseboard('D-B1', 'HS-E1', ['Site', 'Site-1']), b.ptac('D-P1', 'CS-P1', ['Site', 'Site-1']),
-         b.baseboard('D-B2', 'HS-E2', ['Facility', 'F-1']), b.ptac('D-P2', 'CS-P2', ['Facility', 'F-1'])]
-      },
-      'D-B1 with D-P1 (Site Site-1); D-B2 with D-P2 (Facility F-1)'
-    ],
     'a Building pair and a pair on a Building that is not in the file' => [
       lambda { |b|
         [b.baseboard('D-B1', 'HS-E1', ['Building', 'B-1']), b.ptac('D-P1', 'CS-P1', ['Building', 'B-1']),
@@ -1123,20 +1118,35 @@ RSpec.describe 'Heating with terminal cooling: pairing cardinality' do
     'two baseboards that both inherit the building' => [
       ->(b) { [b.electric('HS-E'), b.ptac_source('CS-P')] },
       ->(b) { [b.baseboard('D-B1', 'HS-E'), b.baseboard('D-B2', 'HS-E'), b.ptac('D-P', 'CS-P')] },
-      'Electric baseboard with cooling-only PTAC', 'heating D-B1 (Building B-1), D-B2 (Building B-1); cooling-only PTAC D-P (Building B-1)'
+      'Electric baseboard with cooling-only PTAC', 'heating D-B1 (Building B-1), D-B2 (Building B-1); cooling-only PTAC D-P (Building B-1)',
+      ['D-B1', 'D-B2', 'D-P']
     ],
     'a furnace and a baseboard on the same premises' => [
       ->(b) { [b.electric('HS-E'), b.furnace('HS-F'), b.ptac_source('CS-P')] },
       ->(b) { [b.central('D-F', 'HS-F'), b.baseboard('D-B', 'HS-E'), b.ptac('D-P', 'CS-P')] },
-      'Central furnace with cooling-only PTAC', 'heating D-F (Building B-1), D-B (Building B-1); cooling-only PTAC D-P (Building B-1)'
+      'Central furnace with cooling-only PTAC', 'heating D-F (Building B-1), D-B (Building B-1); cooling-only PTAC D-P (Building B-1)',
+      ['D-F', 'D-B', 'D-P']
+    ],
+    'a Site pair and a Facility pair whose one-building Site-1 and F-1 both read as Building B-1' => [
+      ->(b) { [b.electric('HS-E1'), b.electric('HS-E2'), b.ptac_source('CS-P1'), b.ptac_source('CS-P2')] },
+      lambda { |b|
+        [b.baseboard('D-B1', 'HS-E1', ['Site', 'Site-1']), b.ptac('D-P1', 'CS-P1', ['Site', 'Site-1']),
+         b.baseboard('D-B2', 'HS-E2', ['Facility', 'F-1']), b.ptac('D-P2', 'CS-P2', ['Facility', 'F-1'])]
+      },
+      'Electric baseboard with cooling-only PTAC',
+      'heating D-B1 (Site Site-1, read as Building B-1), D-B2 (Facility F-1, read as Building B-1); cooling-only PTAC ' \
+      'D-P1 (Site Site-1, read as Building B-1), D-P2 (Facility F-1, read as Building B-1)',
+      ['D-B1', 'D-B2', 'D-P1', 'D-P2']
     ]
-  }.each do |label, (sources, deliveries, configuration, named)|
+  }.each do |label, (sources, deliveries, configuration, named, ids)|
     it "blocks #{label}, since BOSS cannot tell which delivery pairs with the PTAC" do
-      result = select(facility(system('H-1', sources.call(self), deliveries.call(self)))).first
-      expect([result.status, result.configuration, result.blocking]).to eq [:conflicting_input, configuration, nil]
+      systems = facility(system('H-1', sources.call(self), deliveries.call(self)))
+      result = select(systems).first
+      expect([result.status, result.configuration, result.blocking, result.record_ids]).to eq [:conflicting_input, configuration, nil, ids]
       expect(result.messages).to eq ["Pairing heating-only and cooling-only PTAC deliveries: #{named}. BOSS cannot tell which heating " \
                                      'delivery goes with which PTAC delivery: more than one serves the same premises. Give each heating ' \
                                      'delivery and its PTAC delivery the same LinkedPremises, distinct from the other pairs.']
+      expect(plan(systems).status).to eq :fallback
     end
   end
 
@@ -1146,18 +1156,6 @@ RSpec.describe 'Heating with terminal cooling: pairing cardinality' do
     expect([result.status, result.record_ids]).to eq [:conflicting_input, ['D-B', 'D-P']]
     expect(result.messages.first).to start_with('Pairing heating-only and cooling-only PTAC deliveries: heating D-B (Section S-A); ' \
                                                 'cooling-only PTAC D-P (Section S-B). The heating and cooling deliveries must serve the same premises')
-  end
-
-  {
-    'a Building link plus its own Section' => [[building], [building, sa]],
-    'Sections that cover the building' => [[building], [sa, sb]],
-    'the same Sections in another order' => [[sa, sb], [sb, sa]]
-  }.each do |label, (heating, cooling)|
-    it "pairs deliveries whose premises normalize to the same scope: #{label}" do
-      systems = facility(system('H-1', [electric('HS-E'), ptac_source('CS-P')], [baseboard('D-B', 'HS-E', *heating), ptac('D-P', 'CS-P', *cooling)]))
-      expect(select(systems).map(&:status)).to eq [:match]
-      expect(plan(systems).status).to eq :topology
-    end
   end
 
   {
@@ -1188,6 +1186,68 @@ RSpec.describe 'Heating with terminal cooling: pairing cardinality' do
                        system('H-2', [electric('HS-E2'), ptac_source('CS-P2')], [baseboard('D-B2', 'HS-E2'), ptac('D-P2', 'CS-P2')], premises: [sb]))
     expect(select(systems).map(&:status)).to eq [:match, :match]
     expect(steps(plan(systems))).to eq ['{"heating_source":"electric_baseboard"}']
+  end
+end
+
+RSpec.describe 'Heating with terminal cooling: the modeled building' do
+  include PairingCardinalityBuilder
+
+  sa = ['Section', 'S-A']
+  sb = ['Section', 'S-B']
+  building = ['Building', 'B-1']
+
+  def select(systems) = BOSS::HvacTopologySelector.new.select(systems)
+
+  def plan(systems) = BOSS::BaselineHvacPlanner.new.plan(systems, '90.1-2019')
+
+  # Site-1 also holds B-2, so it stays a Site, which is taken to share every building (_terminal_cooling_overlap).
+  it 'blocks a pair on a Site that holds two buildings beside a Section pair, on overlapping premises' do
+    systems = facility(system('H-1', [electric('HS-E1'), electric('HS-E2'), ptac_source('CS-P1'), ptac_source('CS-P2')],
+                              [baseboard('D-B1', 'HS-E1', ['Site', 'Site-1']), ptac('D-P1', 'CS-P1', ['Site', 'Site-1']),
+                               baseboard('D-B2', 'HS-E2', sa), ptac('D-P2', 'CS-P2', sa)]),
+                       extra_building: true)
+    results = select(systems)
+    expect(results.map { |r| [r.status, r.record_ids] }).to eq [[:conflicting_input, ['D-B1', 'D-P1', 'D-B2', 'D-P2']]]
+    expect(results.first.messages.first)
+      .to include('the pairs D-B1 with D-P1 (Site Site-1); D-B2 with D-P2 (Section S-A) serve overlapping premises')
+    expect(plan(systems).status).to eq :fallback
+  end
+
+  it 'pairs a Site-linked heating delivery with a Building-linked PTAC, since the one-building Site-1 reads as Building B-1' do
+    systems = facility(system('H-1', [electric('HS-E'), ptac_source('CS-P')],
+                              [baseboard('D-B', 'HS-E', ['Site', 'Site-1']), ptac('D-P', 'CS-P', building)]))
+    expect(select(systems).map(&:status)).to eq [:match]
+    expect(plan(systems).status).to eq :topology
+  end
+
+  {
+    'a Building link plus its own Section' => [[building], [building, sa]],
+    'Sections that cover the building' => [[building], [sa, sb]],
+    'the same Sections in another order' => [[sa, sb], [sb, sa]]
+  }.each do |label, (heating, cooling)|
+    it "pairs deliveries whose premises normalize to the same scope: #{label}" do
+      systems = facility(system('H-1', [electric('HS-E'), ptac_source('CS-P')], [baseboard('D-B', 'HS-E', *heating), ptac('D-P', 'CS-P', *cooling)]))
+      expect(select(systems).map(&:status)).to eq [:match]
+      expect(plan(systems).status).to eq :topology
+    end
+  end
+
+  it 'pairs Sections that cover the modeled building when the file has another Building' do
+    systems = facility(system('H-1', [electric('HS-E'), ptac_source('CS-P')], [baseboard('D-B', 'HS-E', building), ptac('D-P', 'CS-P', sa, sb)]),
+                       extra_building: true)
+    expect(select(systems).map(&:status)).to eq [:match]
+    expect(plan(systems).status).to eq(:topology), plan(systems).messages.join("\n")
+  end
+
+  it 'keeps those Sections apart from the Building without a modeled building, or when another building is modeled' do
+    systems = facility(system('H-1', [electric('HS-E'), ptac_source('CS-P')], [baseboard('D-B', 'HS-E', building), ptac('D-P', 'CS-P', sa, sb)]),
+                       extra_building: true)
+    b2 = REXML::XPath.first(systems.document, "//*[local-name()='Building'][@ID='B-2']")
+    [nil, b2, BOSS::PremisesScope::ModeledBuilding.from(b2)].each do |modeled|
+      results = BOSS::HvacTopologySelector.new.select(systems, building: modeled)
+      expect(results.map(&:status)).to eq([:conflicting_input]), modeled.class.to_s
+      expect(results.first.messages.first).to include('must serve the same premises')
+    end
   end
 end
 

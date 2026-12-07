@@ -89,7 +89,8 @@ module BOSS
       hvac_systems = bsync_reader.get_hvac_systems_xml
       BaselineHvacPlanner.new(allow_approximations:, building_type: baseline_building_type(bsync_reader))
                          .plan(hvac_systems, bsync_reader.get_standard_template,
-                               exclude_system_ids: BaselineHvacPlanner.proposed_system_ids(hvac_systems))
+                               exclude_system_ids: BaselineHvacPlanner.proposed_system_ids(hvac_systems),
+                               building: bsync_reader.building_xml)
     end
 
     # The standards building type create_typical gets as bldg_type_a, or nil when the file doesn't
