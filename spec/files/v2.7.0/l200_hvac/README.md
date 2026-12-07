@@ -26,6 +26,10 @@ ruby spec/files/v2.7.0/l200_hvac/generate.rb
   electric and hot-water baseboard pairs of `hvac_heating_with_terminal_cooling`. A spec,
   `spec/tests/unit/l200_hvac_fixtures_spec.rb`, checks that every `:match` row and every pair
   variant has a fixture.
+- Every fixture under `spec/files/v2.7.0` must validate against BuildingSync 2.7.0;
+  `spec/tests/unit/fixture_schema_validation_spec.rb` checks this against the XSDs vendored in
+  `spec/schemas`. Element order inside a sequence matters, for example `HeatingMedium` comes
+  before `PrimaryFuel` in a `HeatingSource`.
 - A `pair:` entry is the `DeliveryType` of a separate cooling-only delivery, written in the
   explicit form of mapping doc line 38: `Delivery-1` heats only (its CoolingSource is
   `CoolingSource-None`, with `NoCooling`), and `Delivery-2` cools only (its HeatingSource is

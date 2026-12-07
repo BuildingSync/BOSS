@@ -72,6 +72,7 @@ GEM
     matrix (0.4.3)
     method_source (1.1.0)
     mini_mime (1.1.5)
+    mini_portile2 (2.8.9)
     minitar (0.12.1)
     minitest (5.14.4)
     minitest-reporters (1.4.3)
@@ -82,6 +83,15 @@ GEM
     multi_xml (0.9.1)
       bigdecimal (>= 3.1, < 5)
     multipart-post (2.4.0)
+    nokogiri (1.19.7)
+      mini_portile2 (~> 2.8.2)
+      racc (~> 1.4)
+    nokogiri (1.19.7-arm64-darwin)
+      racc (~> 1.4)
+    nokogiri (1.19.7-x64-mingw-ucrt)
+      racc (~> 1.4)
+    nokogiri (1.19.7-x86_64-linux-gnu)
+      racc (~> 1.4)
     octokit (4.18.0)
       faraday (>= 0.9)
       sawyer (~> 0.8.0, >= 0.5.3)
@@ -128,6 +138,7 @@ GEM
       coderay (~> 1.1)
       method_source (~> 1.0)
     public_suffix (5.1.1)
+    racc (1.8.1)
     rainbow (3.1.1)
     rake (13.4.2)
     rchardet (1.10.0)
@@ -190,9 +201,11 @@ PLATFORMS
   arm64-darwin-24
   ruby
   x64-mingw-ucrt
+  x86_64-linux
 
 DEPENDENCIES
   BOSS!
+  nokogiri (~> 1.18)
   pry (~> 0.15.2)
   rake (~> 13.0)
   rspec (~> 3.13)

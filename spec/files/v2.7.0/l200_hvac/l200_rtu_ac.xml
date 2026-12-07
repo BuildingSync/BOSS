@@ -211,8 +211,8 @@
                       <FurnaceType>Warm air</FurnaceType>
                     </Furnace>
                   </HeatingSourceType>
-                  <PrimaryFuel>Natural gas</PrimaryFuel>
                   <HeatingMedium>Air</HeatingMedium>
+                  <PrimaryFuel>Natural gas</PrimaryFuel>
                 </HeatingSource>
               </HeatingSources>
               <CoolingSources>

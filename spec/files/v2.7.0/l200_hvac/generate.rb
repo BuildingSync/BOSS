@@ -36,7 +36,7 @@ end
 
 ELECTRIC_RESISTANCE = '<HeatingSourceType><ElectricResistance/></HeatingSourceType>'
 GAS_FURNACE = '<HeatingSourceType><Furnace><FurnaceType>Warm air</FurnaceType></Furnace></HeatingSourceType>' \
-              '<PrimaryFuel>Natural gas</PrimaryFuel><HeatingMedium>Air</HeatingMedium>'
+              '<HeatingMedium>Air</HeatingMedium><PrimaryFuel>Natural gas</PrimaryFuel>'
 HOT_WATER = '<HeatingSourceType><SourceHeatingPlantID IDref="HeatingPlant-1"/></HeatingSourceType>' \
             '<HeatingMedium>Hot water</HeatingMedium>'
 CHILLED_WATER = '<CoolingSourceType><CoolingPlantID IDref="CoolingPlant-1"/></CoolingSourceType>' \
