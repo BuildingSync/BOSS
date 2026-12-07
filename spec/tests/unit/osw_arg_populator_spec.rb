@@ -6,6 +6,7 @@
 
 require 'json'
 require 'BOSS/osw_arg_populator'
+require 'BOSS/buildingsync_reader/buildingsync_reader'
 
 RSpec.describe OSWArgPopulator do
   def round_trip(osw)
@@ -47,6 +48,32 @@ RSpec.describe OSWArgPopulator do
         { lpd: 1.0, __SKIP__: false }, { lpd: 0.4 }, { lpd: 0.5 }
       ]
       expect(osw[:steps].map { |step| step.key?(:name) }).to all(be false)
+    end
+  end
+
+  describe '.populate_create_typical_building_from_model_args' do
+    def create_typical_arguments(add_hvac:, principal_type: 'PTHP')
+      reader = instance_double(BOSS::BuildingSyncReader, get_standard_template: '90.1-2013',
+                                                         get_principal_HVAC_system_type: principal_type)
+      osw = { steps: [] }
+      described_class.populate_create_typical_building_from_model_args(osw, reader, add_hvac:)
+      [osw[:steps].first[:arguments], reader]
+    end
+
+    it 'sets system_type from the principal HVAC system type when it adds HVAC' do
+      arguments, = create_typical_arguments(add_hvac: true)
+      expect(arguments).to include(system_type: 'PTHP', add_hvac: true)
+    end
+
+    it "sets system_type 'Inferred' when no principal type maps to a choice" do
+      arguments, = create_typical_arguments(add_hvac: true, principal_type: nil)
+      expect(arguments).to include(system_type: 'Inferred', add_hvac: true)
+    end
+
+    it "sets system_type 'Inferred' without reading the principal type when it does not add HVAC" do
+      arguments, reader = create_typical_arguments(add_hvac: false)
+      expect(arguments).to include(system_type: 'Inferred', add_hvac: false)
+      expect(reader).not_to have_received(:get_principal_HVAC_system_type)
     end
   end
 
