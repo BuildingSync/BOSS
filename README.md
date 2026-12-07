@@ -313,7 +313,7 @@ Run only the fast unit tests:
 bundle exec rspec spec/tests/unit
 ```
 
-Run the integration smoke subset (2 simulations):
+Run the integration smoke subset (2 L100 simulations, no L200 examples; CI does not use it):
 
 ```bash
 BOSS_SMOKE=1 bundle exec rspec spec/tests/integration
