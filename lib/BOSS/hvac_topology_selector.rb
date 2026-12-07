@@ -630,6 +630,9 @@ module BOSS
       'electric_baseboard' => 'Electric baseboard with cooling-only PTAC'
     }.freeze
     PAIRING = 'Pairing heating-only and cooling-only PTAC deliveries'
+    # The binder sends zone_scope all_model_zones, so the measure also equips zones with no thermostat.
+    # Drop this clause when the binder targets conditioned_model_zones (fix-plan item 8).
+    TERMINAL_COOLING_ZONE_SCOPE = ', including any zone without a thermostat'
     # Heating variants whose measure call builds one shared plant or furnace, so every heating
     # delivery it covers must name the same one: [Context reader, plural, singular, what is built].
     TERMINAL_COOLING_IDENTITY = {
@@ -1220,10 +1223,7 @@ module BOSS
 
       arguments = { 'heating_source' => variant }
       arguments['boiler_fuel'] = fuels.first if variant == 'hot_water_baseboard'
-      quantity = ->(record) { Context.texts(record, 'Quantity').first || '1' }
-      sources = (heaters.map(&:hs) + cooling.map(&:cs)).uniq { |s| s.attributes['ID'] }
-      messages = ["Source inventory kept as recorded: #{sources.map { |s| "#{s.attributes['ID']} quantity #{quantity.call(s)}" }.join(', ')}. " \
-                  'Generated: one PTAC per model zone in scope.']
+      messages = [_terminal_cooling_generated(variant, fuels.first, heaters, cooling)]
       if delivery_ids.length > 2
         messages << "Heating deliveries #{heaters.map { |x| x.d.attributes['ID'] }.join(', ')} and PTAC deliveries " \
                     "#{cooling.map { |x| x.d.attributes['ID'] }.join(', ')} serve the same premises together, so they are one configuration."
@@ -1237,6 +1237,27 @@ module BOSS
       air_loop = layout && { layout:, delivery_ids: heaters.map { |x| x.d.attributes['ID'] } }
       _result(:match, sys_id, ids, premises, [:delivery_pair, *delivery_ids], messages,
               configuration:, measure: TERMINAL_COOLING_MEASURE, measure_arguments: arguments, basis: absent && :policy, air_loop:)
+    end
+
+    # The pair match's INFO text: what the measure builds, and the recorded source quantities it does
+    # not use. The furnace HeatingSource is left out: its HS/Quantity guard holds it to 1. An absent
+    # Quantity is not reported, and neither is a Quantity of 1, which is what the measure builds.
+    def _terminal_cooling_generated(variant, boiler_fuel, heaters, cooling)
+      generated = case variant
+                  when 'central_gas_furnace'
+                    'one constant-volume gas furnace air loop serving every zone in scope and supplying their outdoor air, ' \
+                      "and one cooling-only PTAC per zone that does not ventilate#{TERMINAL_COOLING_ZONE_SCOPE}"
+                  else
+                    baseboard = variant == 'hot_water_baseboard' ? 'hot-water' : 'electric'
+                    plant = variant == 'hot_water_baseboard' ? ", the baseboards on a new #{boiler_fuel} boiler loop" : ''
+                    "one #{baseboard} baseboard and one cooling-only PTAC per zone in scope#{TERMINAL_COOLING_ZONE_SCOPE}#{plant}, " \
+                      'the PTACs supplying outdoor air unless a DOAS or ventilation-only system is also planned'
+                  end
+      sources = (variant == 'central_gas_furnace' ? [] : heaters.map(&:hs)) + cooling.map(&:cs)
+      quantities = sources.uniq { |s| s.attributes['ID'] }.flat_map do |s|
+        Context.texts(s, 'Quantity').reject { |q| Integer(q, exception: false) == 1 }.map { |q| "#{s.attributes['ID']} Quantity #{q}" }
+      end
+      "Generated: #{generated}.#{" Not transferred: #{quantities.join(', ')}." unless quantities.empty?}"
     end
 
     # Mapping doc line 38 requires both references on every delivery, including explicit NoCooling /

@@ -21,6 +21,12 @@ module TerminalCoolingFixture
 
   def element(systems, id) = REXML::XPath.first(systems, ".//*[@ID='#{id}']")
 
+  # The fixture pair's match text. Its furnace HeatingSource is guarded to Quantity 1, so only the
+  # PTAC CoolingSource's recorded Quantity 4 is reported.
+  FURNACE_PAIR_TEXT = 'Generated: one constant-volume gas furnace air loop serving every zone in scope and supplying their ' \
+                      'outdoor air, and one cooling-only PTAC per zone that does not ventilate, including any zone without a ' \
+                      'thermostat. Not transferred: CoolingSource-44989500 Quantity 4.'
+
   # Builds the absent-reference form #37 paired from the fixture's explicit form: drops the heating
   # delivery's CoolingSourceID (heating:) and/or the PTAC delivery's HeatingSourceID (cooling:), and
   # the NoCooling / NoHeating source each one referenced.
@@ -136,7 +142,7 @@ RSpec.describe 'Central furnace with cooling-only PTAC' do
     expect(result.measure_arguments).to eq('heating_source' => 'central_gas_furnace')
     expect(result.record_ids).to include('Delivery-44989380', 'Delivery-44989400', 'HeatingSource-44989520',
                                          'CoolingSource-44989500')
-    expect(result.messages.join(' ')).to include('CoolingSource-44989500 quantity 4')
+    expect(result.messages).to eq [TerminalCoolingFixture::FURNACE_PAIR_TEXT]
     expect(note).to have_attributes(status: :missing_input, blocking: false, basis: :doc,
                                     record_ids: ['OtherHVACSystemType-44989440', 'Delivery-44989380', 'Delivery-44989400'])
   end
@@ -174,6 +180,10 @@ RSpec.describe 'Central furnace with cooling-only PTAC' do
       expect([result.status, result.configuration]).to eq [:match, 'Hot water baseboard with cooling-only PTAC']
       expect(result.measure_arguments).to eq('heating_source' => 'hot_water_baseboard', 'boiler_fuel' => 'FuelOilNo2')
       expect(result.record_ids).to include('HeatingPlant-1')
+      expect(result.messages).to eq ['Generated: one hot-water baseboard and one cooling-only PTAC per zone in scope, including any ' \
+                                     'zone without a thermostat, the baseboards on a new FuelOilNo2 boiler loop, the PTACs supplying ' \
+                                     'outdoor air unless a DOAS or ventilation-only system is also planned. ' \
+                                     'Not transferred: CoolingSource-44989500 Quantity 4.']
     end
 
     it 'maps electric baseboard with cooling-only PTAC' do
@@ -183,6 +193,33 @@ RSpec.describe 'Central furnace with cooling-only PTAC' do
       result = select(systems).first
       expect([result.status, result.configuration]).to eq [:match, 'Electric baseboard with cooling-only PTAC']
       expect(result.measure_arguments).to eq('heating_source' => 'electric_baseboard')
+      expect(result.messages).to eq ['Generated: one electric baseboard and one cooling-only PTAC per zone in scope, including any ' \
+                                     'zone without a thermostat, the PTACs supplying outdoor air unless a DOAS or ventilation-only ' \
+                                     'system is also planned. Not transferred: CoolingSource-44989500 Quantity 4.']
+    end
+
+    # [HeatingSource Quantity, CoolingSource Quantity] (nil drops it) => the Not transferred suffix.
+    {
+      'a baseboard Quantity other than 1 beside the PTAC one' => [['3', '4'], ' Not transferred: HeatingSource-44989520 Quantity 3, ' \
+                                                                              'CoolingSource-44989500 Quantity 4.'],
+      'a non-integer PTAC Quantity' => [['1', '2.5'], ' Not transferred: CoolingSource-44989500 Quantity 2.5.'],
+      'Quantity 1 on both sources' => [['1', '1'], ''],
+      'no recorded Quantity, which is not read as 1' => [[nil, nil], '']
+    }.each do |label, ((hs_quantity, cs_quantity), suffix)|
+      it "reports recorded source quantities the baseboard pair does not use: #{label}" do
+        systems = hvac_systems(l200_path)
+        swap_heating(systems, nil)
+        baseboard_delivery(systems)
+        { 'HeatingSource-44989520' => hs_quantity, 'CoolingSource-44989500' => cs_quantity }.each do |id, quantity|
+          source = element(systems, id)
+          quantity ? source.elements['*[local-name()="Quantity"]'].text = quantity : source.delete_element('*[local-name()="Quantity"]')
+        end
+        result = select(systems).first
+        expect([result.status, result.blocking, result.basis]).to eq [:match, nil, nil]
+        expect(result.messages).to eq ['Generated: one electric baseboard and one cooling-only PTAC per zone in scope, including any ' \
+                                       'zone without a thermostat, the PTACs supplying outdoor air unless a DOAS or ventilation-only ' \
+                                       "system is also planned.#{suffix}"]
+      end
     end
 
     # Adds a second mechanism to the baseboard delivery's ZoneEquipment.
@@ -258,6 +295,7 @@ RSpec.describe 'Central furnace with cooling-only PTAC' do
       results = select(systems).select { |r| r.status == :match }
       expect(results.map(&:configuration)).to eq ['PTAC with hot water coil']
       expect(results.first.measure_arguments).to eq('heating_source' => 'hot_water_ptac_coil', 'boiler_fuel' => 'NaturalGas')
+      expect(results.first.messages).to eq []
     end
 
     it 'maps a PTAC with a hot water coil as a plain match when approximations are not allowed' do
@@ -711,7 +749,7 @@ RSpec.describe 'Heating with terminal cooling: NoCooling / NoHeating references'
       expect([result.status, result.configuration, result.blocking, result.basis]).to eq [:match, configuration, nil, nil]
       expect(result.record_ids).to eq ['Delivery-44989380', 'Delivery-44989400', 'HeatingSource-44989520', 'CoolingSource-NoCooling',
                                        'HeatingSource-NoHeating', 'CoolingSource-44989500']
-      expect(result.messages.length).to eq 1
+      expect(result.messages).to eq [TerminalCoolingFixture::FURNACE_PAIR_TEXT]
     end
   end
 
@@ -740,7 +778,7 @@ RSpec.describe 'Heating with terminal cooling: NoCooling / NoHeating references'
       result = pair(absent_form(hvac_systems(l200_path), **drop))
       expect([result.status, result.configuration, result.blocking, result.basis]).to eq [:match, configuration, nil, :policy]
       expect(result.measure_arguments).to eq('heating_source' => 'central_gas_furnace')
-      expect(result.messages.last).to eq warning
+      expect(result.messages).to eq [TerminalCoolingFixture::FURNACE_PAIR_TEXT, warning]
 
       result = pair(absent_form(hvac_systems(l200_path), **drop), allow_approximations: false)
       expect([result.status, result.configuration, result.blocking, result.basis]).to eq [:missing_input, configuration, nil, nil]
@@ -918,8 +956,9 @@ RSpec.describe 'Heating with terminal cooling: pairing cardinality' do
         expect([result.status, result.configuration, result.blocking, result.basis]).to eq [:match, electric_baseboard, nil, nil]
         expect(result.record_ids).to eq ids
         expect(result.group_key).to eq [:delivery_pair, *ids.take_while { |id| id.start_with?('D-') }]
-        expect(result.messages).to eq ['Source inventory kept as recorded: HS-E quantity 1, CS-P quantity 1. ' \
-                                       'Generated: one PTAC per model zone in scope.', union]
+        expect(result.messages).to eq ['Generated: one electric baseboard and one cooling-only PTAC per zone in scope, including any ' \
+                                       'zone without a thermostat, the PTACs supplying outdoor air unless a DOAS or ventilation-only ' \
+                                       'system is also planned.', union]
         expect(steps(plan(systems, allow_approximations: allow))).to eq ['{"heating_source":"electric_baseboard"}']
       end
     end
@@ -944,6 +983,11 @@ RSpec.describe 'Heating with terminal cooling: pairing cardinality' do
     pair, recovery = select(union.call('D-F1', 'D-F2'))
     expect([pair.status, pair.configuration, pair.air_loop]).to eq [:match, 'Central furnace with cooling-only PTAC',
                                                                     { layout: :shared, delivery_ids: ['D-F1', 'D-F2'] }]
+    expect(pair.messages).to eq ['Generated: one constant-volume gas furnace air loop serving every zone in scope and supplying their ' \
+                                 'outdoor air, and one cooling-only PTAC per zone that does not ventilate, including any zone without ' \
+                                 'a thermostat.',
+                                 'Heating deliveries D-F1, D-F2 and PTAC deliveries D-P serve the same premises together, so they are ' \
+                                 'one configuration.']
     expect(recovery).to have_attributes(status: :match, measure: 'upgrade_hvac_exhaust_air_energy_or_heat_recovery')
     planned = plan(union.call('D-F1', 'D-F2'))
     expect(planned.status).to eq(:topology), planned.messages.join("\n")
@@ -963,6 +1007,11 @@ RSpec.describe 'Heating with terminal cooling: pairing cardinality' do
     expect([result.status, result.configuration]).to eq [:match, hot_water_baseboard]
     expect(result.measure_arguments).to eq('heating_source' => 'hot_water_baseboard', 'boiler_fuel' => 'NaturalGas')
     expect(result.record_ids.last).to eq 'HP-1'
+    expect(result.messages).to eq ['Generated: one hot-water baseboard and one cooling-only PTAC per zone in scope, including any zone ' \
+                                   'without a thermostat, the baseboards on a new NaturalGas boiler loop, the PTACs supplying outdoor ' \
+                                   'air unless a DOAS or ventilation-only system is also planned.',
+                                   'Heating deliveries D-B1, D-B2 and PTAC deliveries D-P serve the same premises together, so they are ' \
+                                   'one configuration.']
   end
 
   {
