@@ -1,5 +1,7 @@
 flowchart TD
-  IN(["HvacStepBuilder.build(result, operation, standards_template, zone_names)"]) --> T{"Result is match?<br/>(operation and template already<br/>validated by the planner)"}
+  IN(["HvacStepBuilder#build(result, operation:,<br/>standards_template:, zone_names: nil)"]) --> ARGS{"operation create or replace?<br/>template in STANDARDS_TEMPLATES?<br/>zone_names nil or non-empty strings?"}
+  ARGS -- yes --> T{"Result is match?"}
+  ARGS -- no --> RAISE(["raise ArgumentError<br/>(the planner checks the template first,<br/>not the operation; a raise ends the plan<br/>with 'planning failed')"])
   T -- no --> MI["Return the result's status and messages"]
   T -- yes --> CO{"operation create, or measure not in<br/>CREATE_ONLY_MEASURES?"}
   CO -- "no: replace on hvac_heating_with_terminal_cooling" --> NMB["not_mappable: operation 'replace'<br/>is not supported"]

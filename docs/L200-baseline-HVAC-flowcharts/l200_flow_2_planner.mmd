@@ -3,10 +3,10 @@ flowchart TD
   NOSYS -- no --> FB
   NOSYS -- yes --> TPL{"check_inputs: Template supported?<br/>DOE Ref Pre-1980, DOE Ref 1980-2004,<br/>90.1-2004 … 90.1-2019"}
   TPL -- no --> FB
-  TPL -- yes --> MATCH["match: run HvacConfigurationMatcher.match"]
+  TPL -- yes --> MATCH["match: HvacConfigurationMatcher.match<br/>(every HVACSystem; system_ids = the kept ones,<br/>used only for cross-HVACSystem pairing hints)"]
   MATCH --> PROP["exclude_proposed: drop results of proposed systems<br/>(named by a Measure's AlternativeSystemReplacement<br/>or ModifiedSystem; computed in boss.rb)"]
   PROP --> ANY{"exclude_proposed: any results left?"}
-  ANY -- no --> FB
+  ANY -- "no: No HVACSystem left to plan,<br/>with each ID and why (INFO)" --> FB
   ANY -- yes --> ALL{"check_matches: no blocking result?<br/>(collect_notes: non-blocking results and matches<br/>with a basis or message become notes)"}
   ALL -- "no (blocking result)" --> FB
   ALL -- yes --> GROUP["group: split off recovery matches; group the rest by<br/>(measure, measure_arguments); merge each group's premises<br/>(normalize_premises: premises covering the modeled Building<br/>→ that Building); split into conditioning and ventilation"]
@@ -14,11 +14,12 @@ flowchart TD
   CFG --> REC["check_compatibility: with recovery and one conditioning configuration,<br/>add recovery reasons: conditioning has an air_loop<br/>(RTU AC/HP, warm air furnace, PVAV/VAV HW reheat,<br/>central_gas_furnace pair); recovery links every<br/>air_loop delivery_id; recovery and host both<br/>the modeled Building; no ventilation;<br/>one HRV/ERV type"]
   REC --> ANYR{"check_compatibility: any reasons?<br/>(all reported together)"}
   ANYR -- yes --> FB
-  ANYR -- no --> BUILD["build_steps: HvacStepBuilder.build<br/>conditioning: given operation (create/replace)<br/>ventilation: always create"]
+  ANYR -- no --> BUILD["build_steps: HvacStepBuilder.build<br/>conditioning: given operation (create/replace;<br/>not checked by the planner)<br/>ventilation: always create"]
   BUILD --> OK{"build_steps: all bindings bound?<br/>(replace on hvac_heating_with_terminal_cooling:<br/>not_mappable)"}
   OK -- no --> FB
   OK -- yes --> SIZE["add_sizing_and_recovery:<br/>steps: conditioning → ventilation →<br/>apply_standard_hvac_sizing_and_efficiency(template)<br/>→ ComStock recovery (audited recovery only)<br/>→ modify_existing_heat_recovery latent 0<br/>(audited HRV only)"]
   SIZE --> TOPO(["Plan :topology with steps and notes<br/>(kitchen/dining sentence for per_zone recovery hosts)"])
   FB(["Plan :fallback with reason messages and notes"])
-  TOPO --> LOG["log_plan: one planning block on BOSS.BOSS_logger:<br/>a '- stage...' line per stage, matched records,<br/>note: lines (policy/approximation WARN, doc INFO),<br/>fallback reasons in the stage that stopped<br/>(INFO with no HVACSystem left or family-level data only, else WARN),<br/>then 'planned: detailed HVAC (topology).'<br/>or 'planned: create_typical HVAC (fallback).'"]
+  TOPO --> LOG["log_plan: one planning block on BOSS.BOSS_logger:<br/>a '- stage...' line per stage, matched records,<br/>note: lines (policy/approximation/unused WARN, others INFO),<br/>fallback reasons in the stage that stopped<br/>(INFO with no HVACSystem left or family-level data only, else WARN),<br/>then 'planned: detailed HVAC (topology).'<br/>or 'planned: create_typical HVAC (fallback).'"]
   FB --> LOG
+  BUILD -. "raises (e.g. ArgumentError)" .-> FAIL(["Any stage raises: log_plan ends the block<br/>with 'planning failed: error' and<br/>'planning failed.'; plan re-raises;<br/>boss.rb writes a failed report (stage unexpected)"])

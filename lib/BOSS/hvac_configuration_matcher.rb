@@ -30,7 +30,8 @@ module BOSS
   # Result (_unused_note).
   # Model zone resolution, call grouping, and quantity-vs-zone-count
   # guards need the model crosswalk and are left to later steps; results carry the
-  # LinkedPremises references and a group_key for that work.
+  # LinkedPremises references, and a group_key that no caller uses yet (the planner groups by
+  # measure and measure_arguments).
   class HvacConfigurationMatcher
     STATUSES = [:match, :mapping_gap, :not_mappable, :missing_input, :conflicting_input, :no_hvac, :integrated].freeze
 
