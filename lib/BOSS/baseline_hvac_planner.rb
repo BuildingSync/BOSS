@@ -34,12 +34,6 @@ module BOSS
     HRV_STEP = { measure_dir_name: 'modify_existing_heat_recovery',
                  arguments: { target_heat_exchanger_names: '*', effectiveness_metric: 'latent_effectiveness',
                               effectiveness: 0.0 } }.freeze
-    RECOVERY_HOST_MEASURES = ['hvac_packaged_rooftop_ac', 'hvac_packaged_rooftop_heat_pump', 'hvac_warm_air_furnace',
-                              'hvac_packaged_rooftop_vav_hw_reheat', 'hvac_vav_hw_reheat'].freeze
-    # These hosts build one air loop per zone. ComStock skips loops that serve only Kitchen or Dining
-    # zones (comstock measure.rb:91-98), so those zones get no recovery. The VAV and PVAV hosts build
-    # one loop for all zones, so ComStock covers them.
-    PER_ZONE_RECOVERY_HOSTS = ['hvac_packaged_rooftop_ac', 'hvac_packaged_rooftop_heat_pump', 'hvac_warm_air_furnace'].freeze
     # Standards building types with Kitchen or Dining space types in every 90.1 template; the
     # restaurant types are excluded from ComStock recovery altogether (selector).
     KITCHEN_DINING_BUILDING_TYPES = ['PrimarySchool', 'SecondarySchool', 'Hospital', 'LargeHotel', 'SuperMarket'].freeze
@@ -170,8 +164,8 @@ module BOSS
 
     private
 
-    # ComStock recovery is model-wide, so it must cover every conditioning delivery of one
-    # supported air-loop configuration with the same whole-building scope.
+    # ComStock recovery is model-wide, so it must cover every delivery whose outdoor air the one
+    # conditioning configuration's air loops carry (Result#air_loop), with the same whole-building scope.
     def recovery_problems(recovery, results, conditioning, ventilation, hvac_systems)
       host = conditioning.first
       return [] if conditioning.length != 1
@@ -181,16 +175,18 @@ module BOSS
       if recovery.map { |r| r.measure_arguments['ventilation_type'] }.uniq.length > 1
         problems << 'Mixed heat and energy recovery ventilators are not supported; ComStock recovery is model-wide.'
       end
-      if !RECOVERY_HOST_MEASURES.include?(host.measure)
-        problems << "Recovery ventilation is not supported with #{host.configuration}."
+      if host.air_loop.nil?
+        problems << "Recovery ventilation is not supported with #{host.configuration}: it builds no air loop with outdoor air."
       end
       scope = merge(recovery, hvac_systems).premises
       if scope != host.premises || scope.length != 1 || scope.first[:type] != 'Building'
         problems << 'Recovery ventilation and conditioning must both serve the whole building.'
       end
       covered = recovery.flat_map { |r| r.record_ids.drop(1).map { |id| [r.hvac_system_id, id] } }
-      deliveries = results.reject { |r| VENTILATION_MEASURES.include?(r.measure) }
-                          .map { |r| [r.hvac_system_id, r.record_ids.first] }
+      # A pair's PTAC deliveries take no outdoor air, so they are not in its air_loop delivery_ids.
+      deliveries = results.reject { |r| VENTILATION_MEASURES.include?(r.measure) }.flat_map do |r|
+        (r.air_loop ? r.air_loop[:delivery_ids] : [r.record_ids.first]).map { |id| [r.hvac_system_id, id] }
+      end
       uncovered = deliveries - covered
       if !uncovered.empty?
         problems << "Recovery ventilation does not serve deliveries #{uncovered.map(&:last).join(', ')}."
@@ -199,10 +195,12 @@ module BOSS
     end
 
     # With one packaged unit per zone in a building type that has Kitchen or Dining zones, say that
-    # those zones get no recovery. The recovery notes are replaced with copies; nothing is mutated.
+    # those zones get no recovery: ComStock skips loops that serve only Kitchen or Dining zones
+    # (comstock measure.rb:91-98). A shared loop serves other zones too, so ComStock covers it.
+    # The recovery notes are replaced with copies; nothing is mutated.
     def kitchen_dining_notes(notes, recovery, host)
       return notes if recovery.empty? || !KITCHEN_DINING_BUILDING_TYPES.include?(@building_type) ||
-                      !PER_ZONE_RECOVERY_HOSTS.include?(host.measure)
+                      host.air_loop&.fetch(:layout) != :per_zone
 
       sentence = "With one packaged unit per zone, the #{@building_type} kitchen and dining zones have no audited recovery."
       notes.map do |note|

@@ -32,8 +32,11 @@ module BOSS
     # zones, and template), e.g. { 'supplemental_heating_fuel' => 'NaturalGas' }.
     # blocking is nil (blocking) unless a reviewed branch sets it to false; a non-blocking result is a
     # note that never stops the plan. basis says why a non-blocking result or a departing match is allowed.
+    # air_loop is nil, or the outdoor-air air loop a match builds: { layout: :per_zone | :shared,
+    # delivery_ids: [...] }. delivery_ids are the deliveries whose outdoor air that loop carries;
+    # recovery must link exactly those. Only a match may carry it.
     Result = Struct.new(:status, :configuration, :measure, :hvac_system_id, :record_ids, :premises,
-                        :group_key, :messages, :measure_arguments, :blocking, :basis, keyword_init: true) do
+                        :group_key, :messages, :measure_arguments, :blocking, :basis, :air_loop, keyword_init: true) do
       def blocking? = blocking != false
     end
 
@@ -284,6 +287,14 @@ module BOSS
     # :absent and :guards return descriptions of failed checks. :check returns nil, or a failure as
     # [status, message, configuration override]; a :conflicting_input one joins the guard failures,
     # and any other is reported with its own status once absent and guards pass.
+    # :air_loop (match rows only) is the layout of the outdoor-air air loop the measure builds, where
+    # the planner puts ComStock recovery (Result#air_loop):
+    #   :per_zone - one loop per zone; ComStock skips loops that serve only Kitchen or Dining zones
+    #               (comstock measure.rb:91-98), so those zones get no recovery
+    #   :shared   - one loop for all zones, so ComStock covers its kitchen and dining zones
+    # Rows without it build no air loop. A PR that promotes a mapping-gap air-loop row (electric
+    # reheat, Chilled Beam) sets the role then, with a recovery spec.
+    AIR_LOOP_LAYOUTS = [:per_zone, :shared].freeze
     DELIVERY_RULES = [
       {
         configuration: 'Packaged Terminal Air Conditioner', measure: 'hvac_ptac', status: :match, group: :delivery,
@@ -353,6 +364,7 @@ module BOSS
       },
       {
         configuration: 'Packaged Rooftop Air Conditioner', measure: 'hvac_packaged_rooftop_ac', status: :match, group: :delivery,
+        air_loop: :per_zone,
         required: lambda { |x|
           x.single_zone_cav && x.gas_air_furnace &&
             x.eq(x.dx, 'DXSystemType', 'Packaged/unitary direct expansion/RTU') && x.packaged_air_cooled_dx
@@ -368,6 +380,7 @@ module BOSS
       },
       {
         configuration: 'Packaged Rooftop Heat Pump', measure: 'hvac_packaged_rooftop_heat_pump', status: :match, group: :delivery,
+        air_loop: :per_zone,
         required: lambda { |x|
           x.single_zone_cav && x.eq(x.h, 'HeatPump/HeatPumpType', 'Packaged Unitary') && x.heat_pump_shares_cs &&
             x.one_of(x.h, 'HeatPump/HeatPumpBackupSystemFuel', BACKUP_FUELS.keys) &&
@@ -389,7 +402,7 @@ module BOSS
       },
       {
         configuration: 'Packaged Rooftop VAV with Hot Water Reheat', measure: 'hvac_packaged_rooftop_vav_hw_reheat',
-        status: :match, group: :cooling_source,
+        status: :match, group: :cooling_source, air_loop: :shared,
         required: lambda { |x|
           x.multizone_vav('VAV terminal box not fan powered with reheat', 'Heating plant') && x.gas_hot_water_plant &&
             x.ref_ids(x.a, 'ReheatPlantID') == [x.hp.attributes['ID']] &&
@@ -418,6 +431,7 @@ module BOSS
       },
       {
         configuration: 'VAV with Hot Water Reheat', measure: 'hvac_vav_hw_reheat', status: :match, group: :cooling_source,
+        air_loop: :shared,
         required: lambda { |x|
           x.multizone_vav('VAV terminal box not fan powered with reheat', 'Heating plant') && x.gas_hot_water_plant &&
             x.ref_ids(x.a, 'ReheatPlantID') == [x.hp.attributes['ID']] && x.tower_chiller_plant
@@ -444,6 +458,7 @@ module BOSS
       },
       {
         configuration: 'Warm Air Furnace', measure: 'hvac_warm_air_furnace', status: :match, group: :delivery,
+        air_loop: :per_zone,
         required: lambda { |x|
           x.single_zone_cav && x.gas_air_furnace && x.exists(x.c, 'NoCooling')
         },
@@ -501,8 +516,13 @@ module BOSS
       }
     ].freeze
 
-    # A match row without :absent and :guards would raise NoMethodError in _select_delivery.
+    # A match row without :absent and :guards would raise NoMethodError in _select_delivery. An
+    # :air_loop on a mapping-gap row would be ignored, since only a match carries it.
     DELIVERY_RULES.each do |rule|
+      if rule.key?(:air_loop) && (rule[:status] != :match || !AIR_LOOP_LAYOUTS.include?(rule[:air_loop]))
+        raise ArgumentError, "DELIVERY_RULES row '#{rule[:configuration]}' has an :air_loop that is not one of " \
+                             "#{AIR_LOOP_LAYOUTS.inspect} on a match row"
+      end
       next if rule[:status] != :match || (rule.key?(:absent) && rule.key?(:guards))
 
       raise ArgumentError, "DELIVERY_RULES match row '#{rule[:configuration]}' needs :absent and :guards"
@@ -629,7 +649,8 @@ module BOSS
     # The two halves of a heating_with_terminal_cooling pair, shaped like DELIVERY_RULES rows. The
     # heating halves are listed in the order a heating-only delivery is tried. :required picks the
     # candidate; :absent and :guards fail the pair as they fail a DELIVERY_RULES match row.
-    # :check is optional, as in DELIVERY_RULES.
+    # :check is optional, as in DELIVERY_RULES. :air_loop is as in DELIVERY_RULES; the pair's air loop
+    # carries the outdoor air of every heating delivery of that half.
     # :supersedes names NOT_MAPPABLE_DELIVERY rows that do not reject a half when its lambda is true,
     # because the measure builds that configuration when paired (doc rows 72-74 predate it; the
     # measures-gem measure README documents it). A superseded row still gives a plain match, so these
@@ -637,6 +658,10 @@ module BOSS
     TERMINAL_COOLING_HALVES = {
       'central_gas_furnace' => {
         required: ->(x) { !x.a.nil? && x.gas_air_furnace },
+        # The measure builds one 'Central Gas Furnace' loop with an outdoor-air system for all zones,
+        # and PTACs without outdoor air (gem hvac_heating_with_terminal_cooling measure.rb:93-97,
+        # :141-167). The baseboard variants build no air loop: their PTACs ventilate themselves.
+        air_loop: :shared,
         # The measure builds one shared CAV-no-reheat loop; CAV with reheat still rejects.
         supersedes: { 'Multizone CAV / CAV with terminal reheat' => ->(x) { x.eq(x.a, 'TerminalUnit', 'CAV terminal box no reheat') } },
         absent: ->(x) { central_air_absent(x) },
@@ -697,6 +722,10 @@ module BOSS
 
       unknown = half[:supersedes].keys - reject_rows
       raise ArgumentError, "TERMINAL_COOLING_HALVES '#{name}' supersedes unknown rows: #{unknown.join(', ')}" unless unknown.empty?
+      next unless half.key?(:air_loop) && (name == :cooling || !AIR_LOOP_LAYOUTS.include?(half[:air_loop]))
+
+      raise ArgumentError, "TERMINAL_COOLING_HALVES '#{name}' has an :air_loop that is not one of #{AIR_LOOP_LAYOUTS.inspect} " \
+                           'on a heating half'
     end
 
     # @param allow_approximations [Boolean] when false, records BOSS accepts by policy or as an
@@ -781,7 +810,12 @@ module BOSS
         result
       end
       fold_notes = folded.map { |delivery_id, host_id| _economizer_note(sys, index[:delivery][delivery_id], host_id) }
-      pairs + results + fold_notes + others.map { |other| _select_other(sys, other, index, ventilation_links, folded) }
+      # The PTAC deliveries of a pair that builds an air loop (only the central furnace variant does),
+      # with the heating deliveries on that loop.
+      loop_ptacs = pairs.select(&:air_loop).each_with_object({}) do |pair, by_id|
+        (pair.group_key.drop(1) - pair.air_loop[:delivery_ids]).each { |id| by_id[id] = pair.air_loop[:delivery_ids] }
+      end
+      pairs + results + fold_notes + others.map { |other| _select_other(sys, other, index, ventilation_links, folded, loop_ptacs) }
     end
 
     # The mapping doc rejects extra delivery mechanisms (line 95); reading an economizer-only
@@ -1196,8 +1230,11 @@ module BOSS
       return fail_with.call(:missing_input, [absent]) if absent && !@allow_approximations
 
       messages << absent if absent
+      # Every heating delivery of a union shares the one furnace loop, so recovery must link them all.
+      layout = TERMINAL_COOLING_HALVES[variant][:air_loop]
+      air_loop = layout && { layout:, delivery_ids: heaters.map { |x| x.d.attributes['ID'] } }
       _result(:match, sys_id, ids, premises, [:delivery_pair, *delivery_ids], messages,
-              configuration:, measure: TERMINAL_COOLING_MEASURE, measure_arguments: arguments, basis: absent && :policy)
+              configuration:, measure: TERMINAL_COOLING_MEASURE, measure_arguments: arguments, basis: absent && :policy, air_loop:)
     end
 
     # Mapping doc line 38 requires both references on every delivery, including explicit NoCooling /
@@ -1301,9 +1338,10 @@ module BOSS
     # Recovery is modeled on the linked deliveries' existing air loops, so the linked
     # deliveries must be central air and stay selected as conditioning deliveries.
     # Order: explicit unsupported Integration (Stand-alone included), link checks, recovery on
-    # ventilation equipment or its own air path, Integration inference, central-air checks, the
-    # approximation gate, the building-type check, then property checks.
-    def _select_recovery(sys, other, index, linked_ids, premises, folded, ventilation_links)
+    # ventilation equipment or its own air path, links to a pair's PTAC half, Integration inference,
+    # central-air checks, the approximation gate, the building-type check, then property checks.
+    # @param loop_ptacs [Hash{String => Array<String>}] see _select_other
+    def _select_recovery(sys, other, index, linked_ids, premises, folded, ventilation_links, loop_ptacs = {})
       sys_id = sys.attributes['ID']
       linked_ids = linked_ids.map { |id| folded.fetch(id, id) }.uniq
       ids = [other.attributes['ID']] + linked_ids
@@ -1349,6 +1387,9 @@ module BOSS
                                               'have NoHeating and NoCooling. No measure creates a separate HRV/ERV (mapping doc ' \
                                               'row 83); BOSS models recovery only on a conditioning air loop.'])
       end
+
+      ptac_links = _recovery_ptac_link_messages(linked_ids, loop_ptacs)
+      return fail_with.call(:conflicting_input, ptac_links) unless ptac_links.empty?
 
       contexts = linked_ids.map { |id| Context.new(sys, index[:delivery][id], index) }
       non_central = contexts.reject { |x| x.exists(x.d, 'DeliveryType/CentralAirDistribution') }.map { |x| x.d.attributes['ID'] }
@@ -1406,6 +1447,19 @@ module BOSS
       _result(:match, sys_id, ids, premises, [:recovery, other.attributes['ID']], messages,
               configuration: RECOVERY_CONFIGURATION, measure: RECOVERY_MEASURE, basis: :policy,
               measure_arguments: { 'ventilation_type' => ventilation_type })
+    end
+
+    # Recovery linked to the PTAC half of a pair that builds an air loop: the PTACs take no outdoor air
+    # in the model, so recovery goes on the heating deliveries' loop. Whatever the Integration, the
+    # links must name only those deliveries. One message per pair.
+    def _recovery_ptac_link_messages(linked_ids, loop_ptacs)
+      linked_ids.select { |id| loop_ptacs.key?(id) }.group_by { |id| loop_ptacs[id] }.map do |heating, ptacs|
+        quoted = ->(ids) { ids.map { |id| "'#{id}'" }.join(', ') }
+        subject = ptacs.length == 1 ? "Delivery #{quoted.call(ptacs)} is a cooling-only PTAC" : "Deliveries #{quoted.call(ptacs)} are cooling-only PTACs"
+        furnace = heating.length == 1 ? 'delivery' : 'deliveries'
+        "#{subject} paired with central furnace #{furnace} #{quoted.call(heating)}. The PTACs take no outdoor air in the model; " \
+          "all outdoor air goes through the furnace air loop, so recovery is modeled there. Link the recovery record to #{quoted.call(heating)} only."
+      end
     end
 
     RECOVERY_TYPE_NOTES = {
@@ -1539,7 +1593,8 @@ module BOSS
 
       _result(:match, sys.attributes['ID'], ids, premises, group_key, [],
               configuration: rule[:configuration], measure: rule[:measure],
-              measure_arguments: rule[:arguments] ? rule[:arguments].call(x) : {})
+              measure_arguments: rule[:arguments] ? rule[:arguments].call(x) : {},
+              air_loop: rule[:air_loop] && { layout: rule[:air_loop], delivery_ids: [delivery.attributes['ID']] })
     end
 
     # A cooling-only PTAC, or a heating-only perimeter baseboard that a pairing half would take, is
@@ -1582,7 +1637,9 @@ module BOSS
       check unless check.nil? || check.first == :conflicting_input
     end
 
-    def _select_other(sys, other, index, ventilation_links, folded = {})
+    # @param loop_ptacs [Hash{String => Array<String>}] PTAC delivery ID => the heating deliveries on
+    #   its pair's air loop (_select_system)
+    def _select_other(sys, other, index, ventilation_links, folded = {}, loop_ptacs = {})
       sys_id = sys.attributes['ID']
       other_id = other.attributes['ID']
       linked_ids = Context.nodes(other, 'LinkedDeliveryIDs/LinkedDeliveryID').map { |l| l.attributes['IDref'] }
@@ -1614,7 +1671,9 @@ module BOSS
       # Order matters: recovery and exhaust-only come before the integrated check, so an integrated
       # HRV/ERV keeps its own rules (ComStock recovery or a blocking result) and is never reduced to
       # an integrated-outdoor-air note that drops the heat recovery.
-      return _select_recovery(sys, other, index, linked_ids, premises, folded, ventilation_links) if RECOVERY_TYPES.include?(ventilation_type)
+      if RECOVERY_TYPES.include?(ventilation_type)
+        return _select_recovery(sys, other, index, linked_ids, premises, folded, ventilation_links, loop_ptacs)
+      end
 
       if NOT_MAPPABLE_OTHER.key?(ventilation_type)
         configuration = NOT_MAPPABLE_OTHER[ventilation_type]
@@ -1811,17 +1870,23 @@ module BOSS
     end
 
     def _result(status, sys_id, ids, premises, group_key, messages, configuration: nil, measure: nil, measure_arguments: {},
-                blocking: nil, basis: nil)
-      _check_result(status, measure, messages, blocking, basis)
+                blocking: nil, basis: nil, air_loop: nil)
+      _check_result(status, measure, messages, blocking, basis, air_loop)
       Result.new(status:, configuration:, measure:, hvac_system_id: sys_id, record_ids: ids.compact.uniq,
-                 premises:, group_key:, messages:, measure_arguments:, blocking:, basis:)
+                 premises:, group_key:, messages:, measure_arguments:, blocking:, basis:, air_loop:)
     end
 
     # Catches selector branches that would build nothing, or wave a record through silently.
-    def _check_result(status, measure, messages, blocking, basis)
+    def _check_result(status, measure, messages, blocking, basis, air_loop = nil)
       raise ArgumentError, "Unknown status #{status.inspect}" unless STATUSES.include?(status)
       raise ArgumentError, "Unknown basis #{basis.inspect}" unless basis.nil? || BASES.include?(basis)
       raise ArgumentError, 'blocking must be nil or false' unless blocking.nil? || blocking == false
+      unless air_loop.nil?
+        raise ArgumentError, 'Only a match can carry an air loop' if status != :match
+        unless AIR_LOOP_LAYOUTS.include?(air_loop[:layout]) && !Array(air_loop[:delivery_ids]).empty?
+          raise ArgumentError, "An air loop needs a layout (#{AIR_LOOP_LAYOUTS.join(', ')}) and delivery_ids"
+        end
+      end
 
       if status == :match
         raise ArgumentError, 'A match must name a measure' if measure.nil?

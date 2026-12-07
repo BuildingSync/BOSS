@@ -16,10 +16,10 @@ require 'openstudio-standards'
 
 RSpec.describe BOSS::BaselineHvacPlanner do
   building = [{ type: 'Building', id: 'B-1' }]
-  result = lambda do |status: :match, measure: 'hvac_ptac', configuration: 'PTAC', group_key: [:delivery, 'D-1'], premises: building, messages: [], record_ids: []|
-    BOSS::HvacTopologySelector::Result.new(status:, configuration:, measure:, hvac_system_id: 'HVAC-1',
-                                           record_ids:, premises:, group_key:, messages:)
-  end
+  # A selector Result double; any Result member may be overridden (air_loop included).
+  defaults = { status: :match, measure: 'hvac_ptac', configuration: 'PTAC', group_key: [:delivery, 'D-1'], premises: building,
+               messages: [], record_ids: [] }
+  result = ->(**members) { BOSS::HvacTopologySelector::Result.new(hvac_system_id: 'HVAC-1', **defaults, **members) }
   hvac_systems = REXML::Document.new('<HVACSystems/>').root
 
   def plan_for(results, systems, template = '90.1-2019')
@@ -147,7 +147,14 @@ RSpec.describe BOSS::BaselineHvacPlanner do
   describe 'exhaust air recovery' do
     rtu = lambda do |id = 'D-1'|
       result.call(measure: 'hvac_packaged_rooftop_heat_pump', configuration: 'RTU HP', group_key: [:delivery, id],
-                  record_ids: [id, 'HS-1', 'CS-1'])
+                  record_ids: [id, 'HS-1', 'CS-1'], air_loop: { layout: :per_zone, delivery_ids: [id] })
+    end
+    # A furnace + cooling-only PTAC pair: furnace deliveries first, then PTAC deliveries, then sources.
+    pair = lambda do |furnaces = ['D-H'], ptacs = ['D-C']|
+      result.call(measure: 'hvac_heating_with_terminal_cooling', configuration: 'Central furnace with cooling-only PTAC',
+                  group_key: [:delivery_pair, *furnaces, *ptacs], record_ids: furnaces + ptacs + ['HS-F', 'CS-P'],
+                  air_loop: { layout: :shared, delivery_ids: furnaces })
+            .tap { |r| r.measure_arguments = { 'heating_source' => 'central_gas_furnace' } }
     end
     recovery = lambda do |links = ['D-1'], id: 'O-1', premises: building, type: 'Heat recovery ventilator'|
       result.call(measure: 'upgrade_hvac_exhaust_air_energy_or_heat_recovery', configuration: 'Recovery',
@@ -177,13 +184,25 @@ RSpec.describe BOSS::BaselineHvacPlanner do
       expect(plan.steps.last).to eq(measure_dir_name: 'upgrade_hvac_exhaust_air_energy_or_heat_recovery', arguments: {})
     end
 
+    it "covers a furnace pair through its air loop's furnace deliveries, leaving the PTAC deliveries unlinked" do
+      plan = plan_for([pair.call(['D-H1', 'D-H2'], ['D-C1', 'D-C2']), recovery.call(['D-H1', 'D-H2'])], hvac_systems)
+
+      expect(plan.status).to eq(:topology), plan.messages.join("\n")
+      expect(plan.steps.map { |step| step[:measure_dir_name] }.last(3)).to eq(
+        ['apply_standard_hvac_sizing_and_efficiency', 'upgrade_hvac_exhaust_air_energy_or_heat_recovery', 'modify_existing_heat_recovery']
+      )
+    end
+
+    # The sentence follows the host's air_loop layout, not its measure name.
     {
-      ['PrimarySchool', 'hvac_packaged_rooftop_heat_pump'] => true,
-      ['PrimarySchool', 'hvac_vav_hw_reheat'] => false,
-      ['MediumOffice', 'hvac_packaged_rooftop_heat_pump'] => false
-    }.each do |(building_type, host), expected|
-      it "#{expected ? 'adds' : 'does not add'} the kitchen and dining note for #{building_type} on #{host}" do
-        host_result = result.call(measure: host, configuration: 'Host', group_key: [:delivery, 'D-1'], record_ids: ['D-1'])
+      ['PrimarySchool', 'hvac_packaged_rooftop_heat_pump', :per_zone] => true,
+      ['PrimarySchool', 'hvac_vav_hw_reheat', :shared] => false,
+      ['PrimarySchool', 'hvac_heating_with_terminal_cooling', :shared] => false,
+      ['MediumOffice', 'hvac_packaged_rooftop_heat_pump', :per_zone] => false
+    }.each do |(building_type, host, layout), expected|
+      it "#{expected ? 'adds' : 'does not add'} the kitchen and dining note for #{building_type} on #{host} (#{layout} air loop)" do
+        host_result = result.call(measure: host, configuration: 'Host', group_key: [:delivery, 'D-1'], record_ids: ['D-1'],
+                                  air_loop: { layout:, delivery_ids: ['D-1'] })
         rec = recovery.call
         rec.basis = :policy
         rec.messages = ['ComStock recovery.']
@@ -203,7 +222,10 @@ RSpec.describe BOSS::BaselineHvacPlanner do
 
     {
       'partial delivery coverage' => [-> { [rtu.call, rtu.call('D-2'), recovery.call] }, /does not serve deliveries D-2/],
-      'zone equipment hosts' => [-> { [result.call(record_ids: ['D-1']), recovery.call] }, /not supported with PTAC/],
+      'zone equipment hosts' => [-> { [result.call(record_ids: ['D-1']), recovery.call] },
+                                 /not supported with PTAC: it builds no air loop with outdoor air/],
+      'a furnace pair whose second furnace delivery is unlinked' => [-> { [pair.call(['D-H1', 'D-H2']), recovery.call(['D-H1'])] },
+                                                                     /does not serve deliveries D-H2\./],
       'non-building scope' => [-> { [rtu.call, recovery.call(premises: [{ type: 'ThermalZone', id: 'TZ-1' }])] },
                                /must both serve the whole building/],
       'separate ventilation' => [-> { [rtu.call, recovery.call, result.call(measure: 'hvac_doas', group_key: [:other, 'O-9'])] },
