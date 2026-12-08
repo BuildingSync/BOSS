@@ -59,6 +59,19 @@ module BOSS
     KITCHEN_DINING_BUILDING_TYPES = ['PrimarySchool', 'SecondarySchool', 'Hospital', 'LargeHotel', 'SuperMarket'].freeze
 
     WARN_BASES = [:policy, :approximation, :unused].freeze
+    # hvac_heating_with_terminal_cooling heating sources whose PTACs supply the outdoor air when no DOAS
+    # or ventilation-only configuration is planned (gem measure.rb:93-97).
+    BASEBOARD_HEATING_SOURCES = ['electric_baseboard', 'hot_water_baseboard'].freeze
+    # The pinned measure gives the baseboard heating priority 1 and the ventilating PTAC, whose heating
+    # coil is an always-off placeholder, priority 2, so the PTAC's outdoor air reaches the zone after the
+    # baseboard has heated (buildingsync-measures-gem#12, measure.rb:170-185 at the pinned commit). A DOAS
+    # or ventilation-only step after the measure puts its terminal first and takes the PTACs' outdoor air.
+    # Remove this note with the pin bump that includes the fix.
+    BASEBOARD_PRIORITY_NOTE = 'With no DOAS or ventilation-only configuration, the cooling-only PTACs supply the outdoor air, ' \
+                              'and the pinned buildingsync-measures-gem gives the baseboards heating priority: the PTACs ' \
+                              'bring in outdoor air after the baseboards have heated, and their heating coils do not run, ' \
+                              'so the zones can be under-heated (BuildingSync/buildingsync-measures-gem#12).'
+    BASEBOARD_PRIORITY_STRICT = 'BOSS builds this pair without a DOAS or ventilation-only system only when approximations are allowed.'
     # Records that make a file detailed rather than family-level (detailed_records?).
     DETAILED_RECORD_PATHS = (['HeatingAndCoolingSystems/Deliveries/Delivery', 'OtherHVACSystems/OtherHVACSystem'] +
                              HvacConfigurationMatcher::SOURCE_AND_PLANT_PATHS.values).map { |path| "HVACSystem/#{path}" }.freeze
@@ -70,7 +83,8 @@ module BOSS
     private_constant :Groups
 
     # messages are the fallback reasons (empty on a topology plan). notes are the matcher results
-    # worth reporting on either path: non-blocking records, and matches that carry a basis or a message.
+    # worth reporting on either path: non-blocking records, and matches that carry a basis or a message;
+    # check_compatibility adds copies of matches for approximations that depend on the whole plan.
     Plan = Struct.new(:status, :steps, :messages, :notes, keyword_init: true) do
       def initialize(notes: [], **members)
         super(notes:, **members)
@@ -93,11 +107,14 @@ module BOSS
       end
     end
 
-    # @param matcher [HvacConfigurationMatcher, nil] defaults to one built with allow_approximations and building_type
+    # @param matcher [HvacConfigurationMatcher, nil] defaults to one built with allow_approximations and building_type.
+    #   An injected matcher keeps its own flag, so pass the same allow_approximations to both: the planner
+    #   uses its flag for plan-level approximations (approximation_notes)
     # @param allow_approximations [Boolean] whether records BOSS accepts by policy or as an
     #   approximation are allowed; when false they keep the mapping doc's blocking status
     # @param building_type [String, nil] the standards building type BOSS passes to create_typical
     def initialize(matcher: nil, step_builder: HvacStepBuilder.new, allow_approximations: true, building_type: nil)
+      @allow_approximations = allow_approximations
       @building_type = building_type.is_a?(String) ? building_type : nil
       @matcher = matcher || HvacConfigurationMatcher.new(allow_approximations:, building_type: @building_type)
       @step_builder = step_builder
@@ -124,7 +141,7 @@ module BOSS
         notes = collect_notes(results)
         matches = check_matches(results, notes)
         groups = group(matches, hvac_systems.document, building)
-        check_compatibility(groups, matches, hvac_systems.document, building, notes)
+        notes = check_compatibility(groups, matches, hvac_systems.document, building, notes)
         steps = build_steps(groups, operation, standards_template, notes)
         steps = add_sizing_and_recovery(steps, groups.recovery, standards_template)
         Plan.new(status: :topology, steps:, messages: [],
@@ -259,7 +276,9 @@ module BOSS
     end
 
     # Stage: whole-building premises are the modeled building, the configurations fit the zone scope,
-    # and recovery fits its host. Every problem is reported together.
+    # and recovery fits its host. Every problem is reported together. Plan-level approximations
+    # (approximation_notes) are notes, or problems when approximations are not allowed.
+    # @return [Array<Result>] notes, with any approximation notes added
     def check_compatibility(groups, matches, document, building, notes)
       log_stage('checking compatibility')
       conditioning = groups.conditioning
@@ -284,8 +303,32 @@ module BOSS
       if !recovery.empty?
         problems += recovery_problems(groups.recovery_scope, recovery, groups.grouped, conditioning, ventilation, building)
       end
+      approximations = approximation_notes(groups)
+      if @allow_approximations
+        notes += approximations
+      else
+        problems += approximations.map { |note| describe(note, note.basis, note.messages + [BASEBOARD_PRIORITY_STRICT]) }.uniq
+      end
       fall_back!(problems, notes) if !problems.empty?
       log_detail('ok')
+      notes
+    end
+
+    # Approximations that depend on the whole plan, not on one record: a baseboard pair with
+    # cooling-only PTACs and no ventilation configuration (BASEBOARD_PRIORITY_NOTE). One note Result per
+    # pair match, so note_entries lists every record ID once. The matches are copied; nothing is mutated.
+    def approximation_notes(groups)
+      return [] if !groups.ventilation.empty?
+
+      pairs = groups.grouped.select do |r|
+        r.measure == TERMINAL_COOLING_MEASURE && BASEBOARD_HEATING_SOURCES.include?((r.measure_arguments || {})['heating_source'])
+      end
+      pairs.map do |pair|
+        pair.dup.tap do |note|
+          note.basis = :approximation
+          note.messages = [BASEBOARD_PRIORITY_NOTE]
+        end
+      end
     end
 
     # Stage: step 2, one OSW step per configuration (conditioning first; ventilation always creates).
