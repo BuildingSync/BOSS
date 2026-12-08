@@ -348,6 +348,26 @@ RSpec.describe BOSS::Boss do
     end
 
     describe 'require_detailed' do
+      it 'names a proposed OtherHVACSystem inside a planned HVACSystem, and its measure, in the error and the report' do
+        erv_path = File.join(BOSS_SPEC_FILES_DIR, 'v2.7.0', 'Example_ASHRAE_L2_Report_l200_erv.xml')
+        added = '<auc:TypeOfMeasure><auc:Additions><auc:Addition><auc:AlternativeSystemAdded IDref="OtherHVACSystemType-45022180"/>' \
+                '</auc:Addition></auc:Additions></auc:TypeOfMeasure>'
+        reason = 'Proposed OtherHVACSystem OtherHVACSystemType-45022180 (AlternativeSystemAdded in MeasureType-45022280) is part of ' \
+                 'HVACSystem HVACSystemType-45022100, which is planned; BOSS leaves out only whole HVACSystems, so put proposed ' \
+                 'records in their own HVACSystem.'
+        Dir.mktmpdir do |output_dir|
+          xml = File.join(output_dir, 'erv_proposed.xml')
+          File.write(xml, File.read(erv_path).sub('<auc:Measure ID="MeasureType-45022280">', "\\0#{added}"))
+          expect { described_class.write_baseline_osw(xml, output_dir, nil, ASHRAE90_1, require_detailed: ['hvac']) }
+            .to raise_error(BOSS::BaselineError) { |e|
+              expect(e.stage).to eq 'hvac_plan'
+              expect(e.message).to end_with("because:\n  - #{reason}")
+            }
+          report = read_report(output_dir)
+          expect(report['hvac'].values_at('status', 'steps', 'messages')).to eq ['fallback', [], [reason]]
+        end
+      end
+
       it 'accepts hvac, splitting comma-separated values and ignoring case and repeats' do
         expect(described_class.required_detailed_parts(['HVAC,hvac', ' hvac '])).to eq ['hvac']
         expect(described_class.required_detailed_parts([])).to eq []
