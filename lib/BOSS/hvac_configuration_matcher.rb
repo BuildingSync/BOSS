@@ -38,7 +38,9 @@ module BOSS
     # Why a result may go ahead without being a plain match:
     #   :doc           - the mapping doc says the record does not block the conditioning match (rows 88-89)
     #   :policy        - BOSS accepts something the doc calls not mappable; needs allow_approximations
-    #   :approximation - a match that builds a measure the doc calls a mapping gap; needs allow_approximations
+    #   :approximation - a match that builds a measure the doc calls a mapping gap, or a plan-level
+    #                    approximation the planner adds (BaselineHvacPlanner#approximation_notes);
+    #                    needs allow_approximations
     #   :unused        - records in the file that nothing references, so the baseline does not use them;
     #                    never blocks (fix plan D5: data present but unused never fails)
     BASES = [:doc, :policy, :approximation, :unused].freeze
@@ -689,7 +691,9 @@ module BOSS
     # :supersedes names NOT_MAPPABLE_DELIVERY rows that do not reject a half when its lambda is true,
     # because the measure builds that configuration when paired (doc rows 72-74 predate it; the
     # measures-gem measure README documents it). A superseded row still gives a plain match, so these
-    # pairs do not block with allow_approximations false.
+    # pairs do not block here with allow_approximations false. The planner still falls back for a
+    # baseboard pair with no DOAS or ventilation-only configuration when approximations are not
+    # allowed (BaselineHvacPlanner#approximation_notes, buildingsync-measures-gem#12).
     TERMINAL_COOLING_HALVES = {
       'central_gas_furnace' => {
         required: ->(x) { !x.a.nil? && x.gas_air_furnace },

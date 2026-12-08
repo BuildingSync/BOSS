@@ -155,9 +155,11 @@ Matching:
 
 **A PTAC with hot water coil** is one `ZoneEquipment` Delivery, with no `Convection`, `Radiant`, `Other` or `FanBasedDistributionType`, that references the PTAC CoolingSource and a hot-water boiler HeatingSource as for `hot_water_baseboard`. It maps to `hot_water_ptac_coil`, with the same `boiler_fuel` rules.
 
-The mapping document's rows 72-74 predate the measure and still call these configurations not mappable; the measures-gem measure README documents them. BOSS therefore treats the explicit form and the hot water coil as plain matches, also with `--no-allow-approximations`.
+The mapping document's rows 72-74 predate the measure and still call these configurations not mappable; the measures-gem measure README documents them. BOSS therefore treats the explicit form and the hot water coil as plain matches, also with `--no-allow-approximations` (a baseboard pair without a DOAS is a plan-level approximation; see the known limitation below).
 
 What the baseline builds: the central furnace option builds one constant-volume gas furnace air loop that serves every zone and supplies their outdoor air, plus one cooling-only PTAC without outdoor air in every zone. The baseboard options build a baseboard and a cooling-only PTAC in every zone, with a new boiler loop for hot water, and the PTACs supply the outdoor air unless a DOAS or ventilation-only configuration is also planned. The hot water coil option puts a hot-water coil in each PTAC, on a new boiler loop. These go into every model zone, including zones without a thermostat. A recorded `Quantity` other than 1 on the baseboard HeatingSource or the PTAC CoolingSource is reported as not transferred.
+
+Known limitation: with the pinned buildingsync-measures-gem, an electric or hot-water baseboard pair with no DOAS or ventilation-only configuration can leave zones under-heated, because the PTACs bring in outdoor air after the baseboards have heated ([buildingsync-measures-gem#12](https://github.com/BuildingSync/buildingsync-measures-gem/issues/12)). BOSS reports it as an approximation note (a warning), and falls back with `--no-allow-approximations`.
 
 With other records:
 
@@ -281,16 +283,16 @@ bundle exec boss help [COMMAND]
 - `-v`, `--standard-version VERSION` (optional): modeling standard used by BOSS, such as `ASHRAE90.1` or `CaliforniaTitle24` (defaults to `ASHRAE90.1`)
 - `-r`, `--[no-]run` (optional, `write_baseline_osw` only, default off): run the baseline workflow after writing the OSW, as `run_osw` does. It is a switch (`-r`, `--run`, `--no-run`); a following `true` or `false` is read as its value
 - `--require-detailed PARTS` (optional, `write_baseline_osw` only): fail unless the listed parts are built from the file's data (accepted today: `hvac`). Other parts may still use prototype values; see `baseline/baseline_report.json`. `--require-detailed hvac` fails instead of falling back to `create_typical_building_from_model` HVAC when the BuildingSync HVAC records cannot be mapped to the buildingsync-measures-gem HVAC measures (see [L200 Baseline HVAC](#l200-baseline-hvac)). Parts BOSS can't require from the file's data yet (`lighting`, `plug_loads`, `windows`, `schedules`, `infiltration`, `envelope`, `service_hot_water`) are refused before anything is read or written. Give the option once, with every part separated by spaces or commas (BOSS refuses a repeated `--require-detailed`, which Thor would otherwise reduce to its last occurrence), and put `BUILDINGSYNC_FILE` before this option, since it takes every value up to the next option. A value that names no part (`,` or `''`) is refused
-- `--[no-]allow-approximations` (optional, `write_baseline_osw` only, default on): accept HVAC records that BOSS models by policy or as an approximation, and log them as warnings. `--no-allow-approximations` keeps the mapping document's blocking rules for those records, so they fall back to `create_typical_building_from_model` HVAC. Today only policy records are affected: ComStock heat or energy recovery, a heating-only or cooling-only Delivery that omits its `NoCooling` or `NoHeating` source reference, an economizer-only Delivery read as a central delivery's controls, and `VentilationType` `Unknown` read as untyped. No record is modeled as an approximation yet. Every note is listed in `baseline/baseline_report.json`
+- `--[no-]allow-approximations` (optional, `write_baseline_osw` only, default on): accept HVAC records that BOSS models by policy or as an approximation, and log them as warnings. `--no-allow-approximations` keeps the mapping document's blocking rules for those records, so they fall back to `create_typical_building_from_model` HVAC. Policy records: ComStock heat or energy recovery, a heating-only or cooling-only Delivery that omits its `NoCooling` or `NoHeating` source reference, an economizer-only Delivery read as a central delivery's controls, and `VentilationType` `Unknown` read as untyped. Approximations: an electric or hot-water baseboard pair with cooling-only PTACs and no DOAS or ventilation-only configuration (see [Separate heating with cooling-only PTACs](#separate-heating-with-cooling-only-ptacs)). Every note is listed in `baseline/baseline_report.json`
 
 What each combination gives:
 
 | Options | Detailed HVAC records map | They don't map |
 |---|---|---|
-| none | detailed HVAC, with any policy records as warning notes | `create_typical_building_from_model` HVAC |
+| none | detailed HVAC, with any policy records and approximations as warning notes | `create_typical_building_from_model` HVAC |
 | `--require-detailed hvac` | the same | exit 1; failed report, no `in.osw` |
-| `--no-allow-approximations` | detailed HVAC if no policy record is needed, else `create_typical_building_from_model` HVAC | `create_typical_building_from_model` HVAC |
-| `--require-detailed hvac --no-allow-approximations` | detailed HVAC exactly as the mapping document and the measures-gem measure READMEs allow, else exit 1 | exit 1 |
+| `--no-allow-approximations` | detailed HVAC if no policy record or approximation is needed, else `create_typical_building_from_model` HVAC | `create_typical_building_from_model` HVAC |
+| `--require-detailed hvac --no-allow-approximations` | detailed HVAC exactly as the mapping document and the measures-gem measure READMEs allow, with no approximation, else exit 1 | exit 1 |
 
 A missing measure repository that the baseline needs, or one not at its pinned commit, fails the write whatever the options (comstock on both HVAC paths, buildingsync-measures-gem for detailed HVAC; see install step 4).
 

@@ -611,6 +611,71 @@ RSpec.describe 'Heating with terminal cooling: DOAS and Ventilation Only' do
   end
 end
 
+# buildingsync-measures-gem#12: with no DOAS or ventilation-only configuration, the pinned measure lets
+# the baseboard heat before the ventilating PTAC, so the plan carries an approximation note.
+RSpec.describe 'Heating with terminal cooling: baseboard heating priority without a DOAS' do
+  include TerminalCoolingFixture
+
+  l200_path = File.expand_path('../../files/v2.7.0/l200_hvac/Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml', __dir__)
+  note = BOSS::BaselineHvacPlanner::BASEBOARD_PRIORITY_NOTE
+  strict = BOSS::BaselineHvacPlanner::BASEBOARD_PRIORITY_STRICT
+  baseboards = {
+    'Electric baseboard with cooling-only PTAC' => ->(s) { [swap_heating(s, nil), baseboard_delivery(s)] },
+    'Hot water baseboard with cooling-only PTAC' => ->(s) { [swap_heating(s, 'Natural gas'), baseboard_delivery(s)] }
+  }
+
+  def plan(systems, **options) = BOSS::BaselineHvacPlanner.new(**options).plan(systems, '90.1-2019')
+
+  def approximations(plan) = plan.note_entries.select { |n| n[:basis] == :approximation }
+
+  baseboards.each do |configuration, shape|
+    it "notes #{configuration} without a DOAS at WARN, and falls back without approximations" do
+      systems = hvac_systems(l200_path)
+      instance_exec(systems, &shape)
+      allowed = plan(systems)
+
+      expect(allowed.status).to eq(:topology), allowed.messages.join("\n")
+      expect(allowed.steps.first[:arguments][:topology_measure]).to eq 'hvac_heating_with_terminal_cooling'
+      entries = approximations(allowed)
+      expect(entries.map { |n| n.values_at(:level, :applied) }).to eq [[:warn, true]]
+      expect(entries.first[:text]).to start_with("#{configuration} (match, approximation; Delivery-44989380, Delivery-44989400")
+      expect(entries.first[:text]).to end_with(": #{note}")
+      expect(note).to include('BuildingSync/buildingsync-measures-gem#12')
+
+      systems = hvac_systems(l200_path)
+      instance_exec(systems, &shape)
+      blocked = plan(systems, allow_approximations: false)
+      expect(blocked.status).to eq :fallback
+      expect(blocked.messages).to eq ["#{configuration} (approximation): #{note} #{strict}"]
+      expect(approximations(blocked)).to eq []
+    end
+
+    ['Dedicated outdoor air system', 'Supply only'].each do |type|
+      it "adds no approximation note to #{configuration} with a stand-alone #{type}, in either mode" do
+        [true, false].each do |allow|
+          systems = hvac_systems(l200_path)
+          instance_exec(systems, &shape)
+          result = plan(add_ventilation(systems, type), allow_approximations: allow)
+
+          expect(result.status).to eq(:topology), result.messages.join("\n")
+          expect(approximations(result)).to eq []
+        end
+      end
+    end
+  end
+
+  it 'adds no approximation note to the central furnace pair or the hot water coil, in either mode' do
+    [->(_) {}, ->(s) { [swap_heating(s, 'Natural gas'), hot_water_coil(s)] }].product([true, false]).each do |shape, allow|
+      systems = hvac_systems(l200_path)
+      instance_exec(systems, &shape)
+      result = plan(systems, allow_approximations: allow)
+
+      expect(result.status).to eq(:topology), result.messages.join("\n")
+      expect(approximations(result)).to eq []
+    end
+  end
+end
+
 RSpec.describe 'Heating with terminal cooling: single-delivery checks on the furnace and PTAC halves' do
   include TerminalCoolingFixture
 
@@ -856,6 +921,12 @@ end
 # Synthetic HVACSystems for pairing cardinality, on Building B-1 with Sections S-A and S-B. Deliveries
 # use the explicit form: every system has the NoHeating source HS-NH and the NoCooling source CS-NC.
 module PairingCardinalityBuilder
+  # The fallback reason for a baseboard pair with no DOAS when approximations are not allowed (buildingsync-measures-gem#12).
+  def baseboard_strict_reason(configuration)
+    "#{configuration} (approximation): #{BOSS::BaselineHvacPlanner::BASEBOARD_PRIORITY_NOTE} " \
+      "#{BOSS::BaselineHvacPlanner::BASEBOARD_PRIORITY_STRICT}"
+  end
+
   def prem(*links)
     return '' if links.empty?
 
@@ -974,7 +1045,10 @@ RSpec.describe 'Heating with terminal cooling: pairing cardinality' do
         expect(result.messages).to eq ['Generated: one electric baseboard and one cooling-only PTAC per zone in scope, including any ' \
                                        'zone without a thermostat, the PTACs supplying outdoor air unless a DOAS or ventilation-only ' \
                                        'system is also planned.', union]
-        expect(steps(plan(systems, allow_approximations: allow))).to eq ['{"heating_source":"electric_baseboard"}']
+        # Planned only with approximations: there is no DOAS (buildingsync-measures-gem#12).
+        planned = plan(systems, allow_approximations: allow)
+        expect(allow ? steps(planned) : planned.messages)
+          .to eq(allow ? ['{"heating_source":"electric_baseboard"}'] : [baseboard_strict_reason(electric_baseboard)])
       end
     end
   end
@@ -1201,6 +1275,63 @@ RSpec.describe 'Heating with terminal cooling: pairing cardinality' do
                        system('H-2', [electric('HS-E2'), ptac_source('CS-P2')], [baseboard('D-B2', 'HS-E2'), ptac('D-P2', 'CS-P2')], premises: [sb]))
     expect(match_systems(systems).map(&:status)).to eq [:match, :match]
     expect(steps(plan(systems))).to eq ['{"heating_source":"electric_baseboard"}']
+  end
+end
+
+# buildingsync-measures-gem#12 note (see 'baseboard heating priority without a DOAS'): how it is reported
+# with several pair matches, and when the plan falls back for another reason.
+RSpec.describe 'Heating with terminal cooling: baseboard heating priority note with other records' do
+  include PairingCardinalityBuilder
+
+  sa = ['Section', 'S-A']
+  sb = ['Section', 'S-B']
+  electric_baseboard = 'Electric baseboard with cooling-only PTAC'
+  note = BOSS::BaselineHvacPlanner::BASEBOARD_PRIORITY_NOTE
+
+  def plan(systems, **options) = BOSS::BaselineHvacPlanner.new(**options).plan(systems, '90.1-2019')
+
+  def approximations(plan) = plan.note_entries.select { |n| n[:basis] == :approximation }
+
+  def electric_pair(id, suffix, premises)
+    system(id, [electric("HS-E#{suffix}"), ptac_source("CS-P#{suffix}")],
+           [baseboard("D-B#{suffix}", "HS-E#{suffix}"), ptac("D-P#{suffix}", "CS-P#{suffix}")], premises: [premises])
+  end
+
+  it 'gives two same-argument pair matches one note entry with every record ID, and one strict reason' do
+    systems = facility(electric_pair('H-1', '1', sa), electric_pair('H-2', '2', sb))
+    ids = BOSS::HvacConfigurationMatcher.new.match(systems).flat_map(&:record_ids).uniq
+    expect(ids).to include('D-B1', 'D-P1', 'D-B2', 'D-P2')
+
+    allowed = plan(systems)
+    expect(allowed.status).to eq(:topology), allowed.messages.join("\n")
+    expect(approximations(allowed).map { |n| n.values_at(:level, :applied, :text) })
+      .to eq [[:warn, true, "#{electric_baseboard} (match, approximation; #{ids.join(', ')}): #{note}"]]
+
+    blocked = plan(facility(electric_pair('H-1', '1', sa), electric_pair('H-2', '2', sb)), allow_approximations: false)
+    expect(blocked.status).to eq :fallback
+    expect(blocked.messages).to eq [baseboard_strict_reason(electric_baseboard)]
+  end
+
+  it 'marks the note not applied when the plan falls back at the compatibility check for another reason' do
+    furnace_pair = system('H-2', [furnace('HS-F'), ptac_source('CS-P2')], [central('D-F', 'HS-F'), ptac('D-P2', 'CS-P2')], premises: [sb])
+    result = plan(facility(electric_pair('H-1', '1', sa), furnace_pair))
+
+    expect(result.status).to eq :fallback
+    expect(result.messages.first).to start_with('Expected one conditioning configuration, found 2')
+    entries = approximations(result)
+    expect(entries.map { |n| n.values_at(:level, :applied) }).to eq [[:warn, false]]
+    expect(entries.first[:text]).to start_with("#{electric_baseboard} (match, approximation; D-B1, D-P1")
+    expect(entries.first[:text]).to end_with(": #{note} (not applied)")
+  end
+
+  it 'adds no note when the plan falls back at the matching stage, before the check runs' do
+    broken = system('H-2', [hot_water('HS-W', 'HP-NOPE'), ptac_source('CS-P2')], [baseboard('D-B2', 'HS-W'), ptac('D-P2', 'CS-P2')],
+                    premises: [sb], plant_xml: plants('HP-1'))
+    result = plan(facility(electric_pair('H-1', '1', sa), broken))
+
+    expect(result.status).to eq :fallback
+    expect(result.messages.join("\n")).to include("'HP-NOPE' does not resolve")
+    expect(approximations(result)).to eq []
   end
 end
 
