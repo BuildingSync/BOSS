@@ -6,7 +6,8 @@ generic HVAC workflow (`create_typical_building_from_model` with `add_hvac = tru
 
 Each generated `l200_*.xml` file is `../example-smalloffice-level2-built-2012.xml` (template
 90.1-2013) with its `HVACSystem` replaced by one supported configuration. The new `HVACSystem`
-keeps the original `LinkedPremises`, which cover the whole building.
+keeps the original `LinkedPremises`, which cover the whole building. An example can also take a
+`BUILDINGS` entry, which replaces the building's name, occupancy and floor areas.
 
 `Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml` is hand-written, not generated: it
 restates the user-defined HVAC fields of `../Example_NYC_Energy_Efficiency_Report_Property_2.xml`
@@ -40,12 +41,20 @@ ruby spec/files/v2.7.0/l200_hvac/generate.rb
 - The planner adds ventilation only to a configuration that builds no air loop (PTAC, PTHP,
   four-pipe fan coil, VRF, PTAC with hot water coil, and the baseboard pairs), so do not combine
   it with rooftop, furnace, or VAV configurations.
+- `BUILDINGS` holds building overrides, named by the third `EXAMPLES` value: `name` replaces
+  the `PremisesName`, `occupancy` replaces every `OccupancyClassification` and
+  `OriginalOccupancyClassification` (building and section), and `floor_area` replaces every
+  `FloorAreaValue`. `primary_school` (`Education-Primary`, 20000 ft2) maps to the PrimarySchool
+  building type.
 
 After adding an example, consider adding it to `topology_configs` in
-`spec/tests/integration/write_and_run_osws_spec.rb`; each entry adds a full simulation. Of the
-three `hvac_heating_with_terminal_cooling` fixtures, only `l200_hot_water_baseboard_ptac.xml` is
-simulated there, since it covers the boiler loop, the baseboards and the PTACs. The NYC file is
-simulated with DOE Ref Pre-1980.
+`spec/tests/integration/write_and_run_osws_spec.rb`; each entry adds a full simulation. Every
+fixture here is simulated there; the NYC file uses DOE Ref Pre-1980.
+`l200_primaryschool_rtu_ac.xml` is marked pending there: the simulation fails because
+`create_typical_building_from_model` adds `FanZoneExhaust` to the restroom and kitchen zones, and
+the topology measures only create HVAC in zones with no equipment (a buildingsync-measures-gem fix
+is planned). The example is reported as a failure if the planner falls back or the run fails with
+another error, and also once the measures accept exhaust fans, so remove the pending mark then.
 
 ## Coverage
 
@@ -70,6 +79,7 @@ Every plan ends with `apply_standard_hvac_sizing_and_efficiency`.
 | `l200_ptac_hot_water_coil.xml` | `hvac_heating_with_terminal_cooling` (`hot_water_ptac_coil`, `NaturalGas` boiler) |
 | `l200_electric_baseboard_ptac.xml` | `hvac_heating_with_terminal_cooling` (`electric_baseboard`) |
 | `l200_hot_water_baseboard_ptac.xml` | `hvac_heating_with_terminal_cooling` (`hot_water_baseboard`, `NaturalGas` boiler) |
+| `l200_primaryschool_rtu_ac.xml` (PrimarySchool, 20000 ft2) | `hvac_packaged_rooftop_ac` |
 | `Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml` (hand-written, DOE Ref Pre-1980) | `hvac_heating_with_terminal_cooling` (`central_gas_furnace`) |
 
 Not covered: mapping-gap configurations (packaged/built-up VAV with electric reheat, water-loop

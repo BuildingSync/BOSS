@@ -1,24 +1,29 @@
 flowchart TD
-  START(["Boss.write_baseline_osw(xml, output, epw, standard,<br/>require_l200, allow_approximations)"]) --> BUILD["plan_baseline_hvac (private)"]
-  BUILD --> READ["BuildingSyncReader.get_hvac_systems_xml<br/>returns Facility/Systems/HVACSystems<br/>and building_xml (the modeled Building)"]
+  START(["Boss.write_baseline_osw(xml, output, epw, standard,<br/>require_detailed, allow_approximations)"]) --> PRE{"require_detailed parts OK?<br/>-o not a file?"}
+  PRE -- no --> STOP(["raise BaselineError (stage options):<br/>nothing written or removed"])
+  PRE -- yes --> RM["Remove the old baseline/in.osw and<br/>baseline_report.json; read the file"]
+  RM --> BUILD["plan_baseline_hvac (private)"]
+  BUILD --> READ["BuildingSyncReader: get_hvac_systems_xml<br/>(Facility/Systems/HVACSystems)<br/>and building_xml (the modeled Building)"]
   READ --> NOSYS{"Planner check_inputs:<br/>HVACSystems present?"}
   NOSYS -- no --> FB
   NOSYS -- yes --> TPL{"check_inputs: Template supported?<br/>DOE Ref Pre-1980, DOE Ref 1980-2004,<br/>90.1-2004 … 90.1-2019"}
   TPL -- no --> FB
   TPL -- yes --> SYS
 
-  subgraph MATCHER["HvacConfigurationMatcher.match: one status per Delivery and per OtherHVACSystem"]
+  subgraph MATCHER["HvacConfigurationMatcher.match (every HVACSystem; system_ids limit only cross-HVACSystem pairing hints): one status per Delivery and per OtherHVACSystem, plus notes"]
     SYS{"HVACSystem has Delivery or<br/>OtherHVACSystem records?"}
-    SYS -- "no (only Principal/PrimaryHVACSystemType)" --> MISS["status: missing_input"]
+    SYS -- "no records (family-level data only)" --> MISS["status: missing_input"]
+    SYS -- "only sources / plants (not<br/>NoHeating / NoCooling placeholders)" --> SRC["missing_input naming them and any<br/>other HVACSystem that references them"]
     SYS -- yes --> DUP{"IDs unique?"}
     DUP -- no --> R_CONF["status: conflicting_input"]
-    DUP -- yes --> SPLIT["Deliveries owned by a ventilation record are<br/>judged with that record, not as conditioning"]
+    DUP -- yes --> FOLD["Economizer-only Delivery with the same sources as<br/>one central-fan Delivery: folded into it<br/>(policy note; missing_input without approximations)"]
+    FOLD --> SPLIT["Deliveries owned by a ventilation record are<br/>judged with that record, not as conditioning"]
     SPLIT --> PAIR{"Pairing: heating-only gas furnace or perimeter baseboard<br/>+ cooling-only PTAC deliveries, same HVACSystem,<br/>same normalized premises (one-to-one, or a union<br/>of one variant whose parts cover the same premises)"}
     PAIR -- "paired, halves pass reject rows,<br/>absent and guards, boiler fuel" --> PMATCH["match: hvac_heating_with_terminal_cooling<br/>central_gas_furnace (air_loop shared) ·<br/>electric_baseboard · hot_water_baseboard (boiler_fuel)<br/>(absent NoCooling/NoHeating reference: policy WARN,<br/>missing_input without approximations)"]
     PAIR -- "overlapping pairs, different furnaces / plants / fuels,<br/>leftovers on both sides, half fails guards" --> R_CONF
     PAIR -- "a half fires a reject row,<br/>unsupported or district boiler fuel" --> NM
     PAIR -- "boiler fuel missing or Unknown" --> MISS
-    PAIR -- "not paired (hint added to a blocking result)" --> SEL
+    PAIR -- "not paired (hint added to a blocking result;<br/>a partner in another planned HVACSystem:<br/>hint to put both in one)" --> SEL
     SEL["Each remaining Delivery: follow HeatingSourceID / CoolingSourceID<br/>→ sources → Heating / Cooling / Condenser plants"]
     SEL --> REFOK{"References resolve; source IDs<br/>and premises present?"}
     REFOK -- "broken / conflicting" --> R_CONF
@@ -28,7 +33,7 @@ flowchart TD
     GUARD -- no ---> R_CONF
     GUARD -- "PTAC HW coil fuel<br/>missing / Unknown" --> MISS
     GUARD -- "PTAC HW coil fuel<br/>unsupported / district" --> NM
-    GUARD -- yes --> MATCH["status: match + measure:<br/>PTAC→hvac_ptac · PTHP→hvac_pthp<br/>RTU AC→hvac_packaged_rooftop_ac<br/>RTU HP→hvac_packaged_rooftop_heat_pump<br/>(supplemental_heating_fuel from HeatPumpBackupSystemFuel)<br/>Pkg VAV HW reheat · VAV HW reheat<br/>Warm air furnace · VRF · 4-pipe FCU<br/>PTAC hot water coil→hvac_heating_with_terminal_cooling<br/>(hot_water_ptac_coil, boiler_fuel)"]
+    GUARD -- yes ---> MATCH["status: match + measure:<br/>PTAC→hvac_ptac · PTHP→hvac_pthp<br/>RTU AC→hvac_packaged_rooftop_ac<br/>RTU HP→hvac_packaged_rooftop_heat_pump<br/>(supplemental_heating_fuel from HeatPumpBackupSystemFuel)<br/>Pkg VAV HW reheat · VAV HW reheat<br/>Warm air furnace · VRF · 4-pipe FCU<br/>PTAC hot water coil→hvac_heating_with_terminal_cooling<br/>(hot_water_ptac_coil, boiler_fuel)"]
     RULES -- "one mapping-gap rule" --> GAP["status: mapping_gap<br/>VAV electric reheat, WLHP, GSHP,<br/>chilled beam, radiant"]
     RULES -- "one not-mappable hit" --> NM["status: not_mappable<br/>split DX, split/mini/multi-split HP, SPVAC/SPVHP,<br/>field-assembled DX, 2-pipe fan coil, baseboard/radiator,<br/>cooling-only PTAC, cooling-only fan coil / VRF / radiant,<br/>heating-only fan coil / radiant,<br/>multizone CAV / CAV reheat,<br/>VAV no reheat, unsupported VAV reheat, UFAD, evaporative,<br/>steam/district/solar heat, absorption/district cooling,<br/>air-cooled chiller"]
     RULES -- "more than one hit" --> R_CONF
@@ -47,7 +52,7 @@ flowchart TD
     RCHK -- "no links; no Integration<br/>with a non-central link" --> MISS
     RCHK -- yes --> RMATCH["match (policy WARN):<br/>upgrade_hvac_exhaust_air_energy_or_heat_recovery<br/>(restaurant types: non-blocking note, no recovery)"]
     VENT -- "integrated with air distribution" --> INTEG["integrated: non-blocking note<br/>(linked deliveries judged as conditioning)"]
-    VENT -- "None / no type on conditioned deliveries" --> ANNOT["no_hvac / missing_input: non-blocking note<br/>(no separate ventilation equipment, row 89);<br/>None / no type on unconditioned deliveries blocks"]
+    VENT -- "None / no type / Unknown on conditioned deliveries" --> ANNOT["no_hvac / missing_input: non-blocking note<br/>(no separate ventilation equipment, row 89;<br/>Unknown: policy WARN; missing_input without approximations);<br/>None / no type on unconditioned deliveries blocks"]
     VENT -- "Supply only / DOAS" --> VCHK{"Links resolve and not shared?<br/>Deliveries unconditioned?<br/>Stand-alone, single-duct CAV?<br/>Guards pass?"}
     VCHK -- "broken / shared link, guard fails" --> R_CONF
     VCHK -- "deliveries heated or cooled" --> NM
@@ -55,8 +60,9 @@ flowchart TD
     VCHK -- yes ---> VMATCH["match: Supply only → hvac_ventilation_only<br/>DOAS → hvac_doas"]
     PMATCH --> PREM
     RMATCH --> PREM
-    MATCH --> PREM["Attach premises: record LinkedPremises,<br/>else inherit HVACSystem LinkedPremises"]
+    MATCH --> PREM["Attach premises: own LinkedPremises;<br/>DOAS / ventilation / recovery: else the<br/>linked deliveries' premises; else the HVACSystem's"]
     VMATCH --> PREM
+    SPLIT --> UNUSED["unused note (WARN, non-blocking):<br/>sources / plants that no Delivery<br/>or OtherHVACSystem reaches"]
   end
 
   PREM --> PROP
@@ -66,6 +72,8 @@ flowchart TD
   MISS --> PROP
   INTEG --> PROP
   ANNOT --> PROP
+  SRC --> PROP
+  UNUSED ---> PROP
 
   subgraph PLANNER["BaselineHvacPlanner.plan"]
     PROP["exclude_proposed: drop results of proposed systems<br/>(exclude_system_ids from a Measure's<br/>AlternativeSystemReplacement / ModifiedSystem)"]
@@ -77,11 +85,12 @@ flowchart TD
     REC --> ANYR{"check_compatibility: any reasons?<br/>(all reported together)"}
   end
 
-  ANY -- no --> FB
+  ANY -- "no: No HVACSystem left to plan" --> FB
   PLAN -- "no (blocking result)" --> FB
   ANYR -- yes --> FB
 
-  subgraph STEP_BUILDER["HvacStepBuilder.build (conditioning: given operation; ventilation: always create)"]
+  %% The trailing #nbsp; padding moves the title left, off the "no reasons" edge into CO.
+  subgraph STEP_BUILDER["HvacStepBuilder.build<br/>(conditioning: given operation;<br/>ventilation: always create;<br/>bad operation / template / zone_names:<br/>ArgumentError, plan ends with<br/>'planning failed', boss.rb writes<br/>a failed report, stage unexpected)#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;#nbsp;"]
     ANYR -- "no reasons" --> CO{"operation create, or measure<br/>not in CREATE_ONLY_MEASURES?"}
     CO -- yes --> WB{"Premises all Building / Site / Facility?<br/>(generated geometry has no BuildingSync zone IDs)<br/>(the planner has already checked they are the modeled building)"}
     WB -- yes ---> STEP["apply_hvac_topology_to_zone_scope step:<br/>topology_measure, operation create/replace,<br/>zone_scope = all_model_zones, standards_template,<br/>topology_arguments_json (only if measure arguments)"]
@@ -95,13 +104,16 @@ flowchart TD
   TOPO --> OSW1["OSWArgPopulator:<br/>create_typical_building_from_model add_hvac = false<br/>populate_planned_hvac_step: append_step and<br/>one populate block per planned step"]
   OSW1 --> DIRS1["measure_paths include scenario_only repos<br/>(buildingsync-measures-gem from vendor/external_measures)"]
 
-  FB["Plan = :fallback with reasons<br/>(planner logs the planning block, reasons inside)"] --> REQ{"require_l200?"}
-  REQ -- yes --> RAISE(["raise: L200 HVAC topology required but the<br/>baseline would fall back: reasons<br/>(no in.osw, no report)"])
+  FB["Plan = :fallback with reasons<br/>(planner logs the planning block, reasons inside)"] --> REQ{"require_detailed includes hvac?"}
+  REQ -- yes --> RAISE(["raise BaselineError (stage hvac_plan):<br/>Detailed HVAC required<br/>(--require-detailed hvac): reasons"])
   REQ -- no --> OSW2["create_typical_building_from_model add_hvac = true<br/>(reasons are in the planning block)"]
   OSW2 --> DIRS2["measure_paths exclude scenario_only repos<br/>(buildingsync-measures-gem not required)"]
 
-  DIRS1 --> WRITE["Write baseline/in.osw"]
-  DIRS2 --> WRITE
-  WRITE --> REPORT["Write baseline/hvac_mapping_report.json:<br/>status, allow_approximations, hvac_steps,<br/>messages (fallback reasons), notes"]
-  REPORT --> RUN["Boss.run_baseline_osw → OpenStudio workflow"]
-  RUN --> CHECK["Integration check (shard 0, non-smoke):<br/>Success, add_hvac=false, PSZ-HP loops w/ NaturalGas<br/>supplemental heat for template, sizing Success"]
+  DIRS1 --> REPOS{"Measure repos at the<br/>pinned commits?<br/>(comstock always;<br/>topology: measures-gem too,<br/>every planned measure<br/>in measure_paths)"}
+  DIRS2 --> REPOS
+  REPOS -- "no: MeasureRepoError" --> FAILED
+  RAISE --> FAILED(["Remove in.osw; write baseline_report.json<br/>outcome failed, failure {stage, message};<br/>re-raise. Also reached when the file is missing,<br/>unreadable or lacks input (stage input), or on<br/>any other error (stage unexpected)"])
+  REPOS -- yes --> WRITE["Write baseline/in.osw"]
+  WRITE --> REPORT["Write baseline/baseline_report.json:<br/>outcome written, input, settings,<br/>hvac {status, steps, messages, notes}"]
+  REPORT -- "-r or boss run_osw" --> RUN["Boss.run_baseline_osw → OpenStudio workflow<br/>(refused unless the report says written)"]
+  RUN --> CHECK["Integration specs (full suite in 4 CI shards;<br/>BOSS_SMOKE: 2 L100 files, no L200)<br/>each topology_configs file: Success, add_hvac=false,<br/>planned topology measures, topology and sizing steps Success;<br/>smalloffice-level2: PSZ-HP loops with NaturalGas supplemental heat;<br/>3 generated heating_with_terminal_cooling fixtures: heating branch checked;<br/>l200_primaryschool_rtu_ac: pending (zone exhaust fans block the RTU create);<br/>ERV example: ComStock recovery (one shard)"]

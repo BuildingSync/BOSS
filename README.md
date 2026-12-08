@@ -2,6 +2,7 @@
 
 BuildingSync OpenStudio Simulator (BOSS) takes in BuildingSync files, creates OpenStudio workflows from their contents, and runs those workflows to create models.
 
+## Installation
 
 1. Install OpenStudio 3.10. Check installation with 
     ```console
@@ -21,13 +22,13 @@ BuildingSync OpenStudio Simulator (BOSS) takes in BuildingSync files, creates Op
     bundle install
     ```
 
-4. Install external non-gem measure repositories declared in the shipped manifest. This step is required: writing a baseline OSW raises an error if a repository the OSW needs is not installed, or if the installed buildingsync-measures-gem lacks a planned HVAC measure. Re-run it after changing a `ref` in the manifest.
+4. Install external non-gem measure repositories declared in the shipped manifest. This step is required: writing a baseline OSW fails if a repository the OSW needs is not installed (comstock on both HVAC paths; buildingsync-measures-gem only for a detailed HVAC baseline), if an installed repository is not at the commit the manifest pins (checked when the `ref` is a full commit SHA), or if the installed buildingsync-measures-gem lacks a planned HVAC measure. Re-run it after changing a `ref` in the manifest, and after updating BOSS: while comstock is missing or not at the pinned commit, every write fails, L100 ones included.
 
     ```bash
     bundle exec rake measures:install_external
     ```
 
-5. (Optional) List resolved external measure roots.
+5. (Optional) List resolved external measure roots (`scenario_only` repositories, such as buildingsync-measures-gem, are not listed).
 
     ```bash
     bundle exec rake measures:list_external
@@ -49,11 +50,13 @@ Measure path precedence is:
 
 The generated `in.osw` will include these paths in order under `measure_paths`.
 
-### Baseline HVAC
+## L200 Baseline HVAC
 
-When the facility's detailed (L200) `HVACSystems` exactly match a supported topology, the baseline sets `create_typical_building_from_model`'s `add_hvac` to `false` and adds `apply_hvac_topology_to_zone_scope` (operation `create`) and `apply_standard_hvac_sizing_and_efficiency` from buildingsync-measures-gem. Supported templates are DOE Ref Pre-1980, DOE Ref 1980-2004, and 90.1-2004 through 90.1-2019. HVAC systems referenced by measures as proposed (`AlternativeSystemReplacement` or `ModifiedSystem`) are excluded from the baseline.
+What L200 covers today: HVAC only. Here L100 and L200 mean family-level HVAC records (`PrincipalHVACSystemType`) and detailed ones (Delivery, HeatingSource, CoolingSource, plant and OtherHVACSystem records), not an ASHRAE Standard 211 audit level. When the detailed records of every HVACSystem that no measure proposes (as `AlternativeSystemReplacement` or `ModifiedSystem`) form one supported conditioning configuration (table below) serving the whole modeled Building, plus at most one DOAS or ventilation-only configuration or ComStock heat or energy recovery, BOSS builds that HVAC with buildingsync-measures-gem measures (recovery with ComStock's measure), autosized with the template's efficiencies. Supported templates are DOE Ref Pre-1980, DOE Ref 1980-2004, and 90.1-2004 through 90.1-2019. Zone- or space-level systems, more than one conditioning configuration, and the systems under "Recognized but not yet mapped" fall back. The rest of the baseline is built as on the L100 path (see [L100 Audit Workflow](#l100-audit-workflow)): a bar from the file's floor area and stories; prototype envelope, schedules, thermostats and service hot water; lighting, plug loads and windows from the file when it has the data.
 
-How the plan is made: `BaselineHvacPlanner#plan` runs the whole process. Step 1, `HvacConfigurationMatcher#match`, reads the `HVACSystems` XML and matches each record to a configuration, or gives the reason it can't. The planner then leaves out proposed systems, groups the matches into configurations and checks them together. Step 2, `HvacStepBuilder#build`, turns each configuration into an OSW step. `PremisesScope` decides which premises count as the modeled building, for both steps. The flowcharts in [docs/L200-baseline-HVAC-flowcharts](docs/L200-baseline-HVAC-flowcharts) show each part: [overview](docs/L200-baseline-HVAC-flowcharts/l200_flow_0_overview.svg), [matcher](docs/L200-baseline-HVAC-flowcharts/l200_flow_1_matcher.svg), [planner](docs/L200-baseline-HVAC-flowcharts/l200_flow_2_planner.svg), [step builder](docs/L200-baseline-HVAC-flowcharts/l200_flow_3_step_builder.svg), [OSW](docs/L200-baseline-HVAC-flowcharts/l200_flow_4_osw.svg), and [all in one](docs/L200-baseline-HVAC-flowcharts/l200_baseline_hvac_flow.svg). Each `.svg` is generated from the `.mmd` file of the same name.
+For that HVAC, the baseline sets `create_typical_building_from_model`'s `add_hvac` to `false` and adds `apply_hvac_topology_to_zone_scope` (operation `create`) and `apply_standard_hvac_sizing_and_efficiency` from buildingsync-measures-gem. Records BOSS accepts by policy or as an approximation count as matches unless `--no-allow-approximations` is given.
+
+How the plan is made: `BaselineHvacPlanner#plan` runs the whole process. Step 1, `HvacConfigurationMatcher#match`, reads the `HVACSystems` XML and matches each record to a configuration, or gives the reason it can't. IDs resolve only inside one HVACSystem, so sources and plants must sit in the HVACSystem whose Deliveries use them, and records nothing references are reported as unused. The planner then leaves out proposed systems, groups the matches into configurations and checks them together. Step 2, `HvacStepBuilder#build`, turns each conditioning or ventilation configuration into an `apply_hvac_topology_to_zone_scope` step; the planner then adds the sizing step and any recovery steps. `PremisesScope` decides which premises count as the modeled building, for step 1 (pairing) and for the planner's merge and premises checks; step 2 only checks that the premises are a Building, Site or Facility. The flowcharts in [docs/L200-baseline-HVAC-flowcharts](docs/L200-baseline-HVAC-flowcharts) show each part: [overview](docs/L200-baseline-HVAC-flowcharts/l200_flow_0_overview.svg), [matcher](docs/L200-baseline-HVAC-flowcharts/l200_flow_1_matcher.svg), [planner](docs/L200-baseline-HVAC-flowcharts/l200_flow_2_planner.svg), [step builder](docs/L200-baseline-HVAC-flowcharts/l200_flow_3_step_builder.svg), [OSW](docs/L200-baseline-HVAC-flowcharts/l200_flow_4_osw.svg), and [all in one](docs/L200-baseline-HVAC-flowcharts/l200_baseline_hvac_flow.svg). Each `.svg` is generated from the `.mmd` file of the same name.
 
 Terms used here and in the code:
 
@@ -61,8 +64,8 @@ Terms used here and in the code:
 - **Configuration**: one supported HVAC arrangement from the table below, such as Packaged Rooftop Heat Pump. Matches with the same topology measure and measure arguments are one configuration, even when they come from several HVACSystems. A topology baseline has one conditioning configuration and at most one ventilation configuration (DOAS or Ventilation Only).
 - **Premises**: the Building, Site, Facility, Section, Space or ThermalZone that an HVAC record links (`LinkedPremises`). Premises that cover the modeled building count as that Building (see Whole-building premises below).
 - **Step building (binding)**: turning a configuration into an `apply_hvac_topology_to_zone_scope` OSW step, with its premises bound to model zones. The baseline's zones are generated and have no BuildingSync IDs, so only whole-building premises can be bound, and they cover all model zones.
-- **Fallback**: the baseline keeps `create_typical_building_from_model` HVAC (`add_hvac` `true`, the L100 path). The plan lists the reasons. `--require_l200` turns a fallback into an error.
-- **Note**: something worth reporting that does not stop the plan, such as a record the mapping document calls non-blocking, or a record BOSS accepts by policy or as an approximation. Notes are logged and listed in `baseline/hvac_mapping_report.json` on both paths. Policy and approximation notes are warnings.
+- **Fallback**: the baseline keeps `create_typical_building_from_model` HVAC (`add_hvac` `true`, the L100 path). The plan lists the reasons. `--require-detailed hvac` turns a fallback into an error.
+- **Note**: something worth reporting that does not stop the plan, such as a record the mapping document calls non-blocking, or a record BOSS accepts by policy or as an approximation. Notes are logged and listed under `hvac` in `baseline/baseline_report.json` on both paths. Policy and approximation notes are warnings, and so are notes listing HeatingSource, CoolingSource or plant records that no Delivery or OtherHVACSystem in their HVACSystem references (never blocking).
 
 Configurations that can produce a topology baseline:
 
@@ -80,13 +83,13 @@ Configurations that can produce a topology baseline:
 | Separate heating + cooling-only PTAC (central gas furnace, electric or hot-water baseboard) | `hvac_heating_with_terminal_cooling` |
 | PTAC with hot water coil | `hvac_heating_with_terminal_cooling` |
 
-A Ventilation Only (`hvac_ventilation_only`) or Dedicated Outdoor Air System (`hvac_doas`) configuration can be added on top, but only to a conditioning configuration that builds no air loop: PTAC, PTHP, four-pipe fan coil, VRF, PTAC with hot water coil, or electric or hot-water baseboard with cooling-only PTACs. The rooftop, VAV, warm air furnace and central furnace configurations build air loops, and a separate ventilation loop cannot share zones with an air loop (mapping document line 96).
+A Ventilation Only (`hvac_ventilation_only`) or Dedicated Outdoor Air System (`hvac_doas`) configuration can be added on top, but only to a conditioning configuration that builds no air loop: PTAC, PTHP, four-pipe fan coil, VRF, PTAC with hot water coil, or electric or hot-water baseboard with cooling-only PTACs. The rooftop, VAV, warm air furnace and central furnace configurations build air loops, and a separate ventilation loop cannot share zones with an air loop (mapping document line 96). A `MechanicalVentilation` record that names no separate ventilation equipment, or integrates outdoor air with the conditioning system, does not block when its `LinkedDeliveryIDs` resolve to conditioned deliveries (mapping document rows 88 and 89); it is a note. A `VentilationType` of `Unknown` is read the same way, but that is BOSS policy: a warning note, and a fallback with `--no-allow-approximations`.
 
-A heat recovery or energy recovery ventilator (`OtherHVACSystem` with `VentilationType` `Heat recovery ventilator` or `Energy recovery ventilator` and `Integration` `Integrated with central air distribution`) is applied after sizing with ComStock's `upgrade_hvac_exhaust_air_energy_or_heat_recovery`. buildingsync-measures-gem has no measure for it (mapping document row 83), so this is BOSS policy: a warning note, and a fallback with `--no-allow_approximations`. When `Integration` is empty it is inferred as central-air integration if every linked delivery is central air distribution. A zone-equipment delivery that holds only fan-based economizer/reset controls and has the same heating and cooling source references as exactly one central-fan delivery is treated as that delivery's controls (also a policy note). Recovery needs a conditioning configuration that builds an air loop with outdoor air: packaged rooftop AC or heat pump, warm air furnace, the two VAV hot water reheat configurations, or the central furnace with cooling-only PTACs. It must link every delivery whose air loop carries outdoor air, and recovery and conditioning must both serve the modeled Building (see Whole-building premises). For the central furnace with cooling-only PTACs, link the furnace delivery only (see below). Recovery cannot be combined with a separate DOAS or ventilation-only configuration. ComStock chooses ERV or HRV from the climate zone. For an audited `Heat recovery ventilator`, the gem's `modify_existing_heat_recovery` then sets latent effectiveness to 0 on every heat exchanger; an audited `Energy recovery ventilator` keeps ComStock's choice. Mixed HRV and ERV records fall back, and audited effectiveness values are not transferred. ComStock adds no recovery in restaurant building types (BOSS notes that the baseline has no audited recovery) or to air loops that serve only kitchen or dining zones; with one packaged unit per zone, those zones get none. Stand-alone recovery, recovery on a DOAS or ventilation-only unit, and recovery with any other `Integration` fall back.
+A heat recovery or energy recovery ventilator (`OtherHVACSystem` with `VentilationType` `Heat recovery ventilator` or `Energy recovery ventilator` and `Integration` `Integrated with central air distribution`) is applied after sizing with ComStock's `upgrade_hvac_exhaust_air_energy_or_heat_recovery`. buildingsync-measures-gem has no measure for it (mapping document row 83), so this is BOSS policy: a warning note, and a fallback with `--no-allow-approximations`. When `Integration` is empty it is inferred as central-air integration if every linked delivery is central air distribution. A zone-equipment delivery that holds only fan-based economizer/reset controls and has the same heating and cooling source references as exactly one central-fan delivery is treated as that delivery's controls (also a policy note). Recovery needs a conditioning configuration that builds an air loop with outdoor air: packaged rooftop AC or heat pump, warm air furnace, the two VAV hot water reheat configurations, or the central furnace with cooling-only PTACs. It must link every delivery whose air loop carries outdoor air, and recovery and conditioning must both serve the modeled Building (see Whole-building premises). For the central furnace with cooling-only PTACs, link the furnace delivery only (see below). Recovery cannot be combined with a separate DOAS or ventilation-only configuration. ComStock chooses ERV or HRV from the climate zone. For an audited `Heat recovery ventilator`, the gem's `modify_existing_heat_recovery` then sets latent effectiveness to 0 on every heat exchanger; an audited `Energy recovery ventilator` keeps ComStock's choice. Mixed HRV and ERV records fall back, and audited effectiveness values are not transferred. ComStock adds no recovery in restaurant building types (BOSS notes that the baseline has no audited recovery) or to air loops that serve only kitchen or dining zones; with one packaged unit per zone, those zones get none. Stand-alone recovery, recovery on a DOAS or ventilation-only unit, and recovery with any other `Integration` fall back.
 
 Recognized but not yet mapped (always fall back): Packaged Rooftop VAV with Electric Reheat, VAV with Electric Reheat, Water Loop Heat Pump, Ground Source Heat Pump, Chilled Beam, and hydronic radiant systems.
 
-Whole-building premises: BOSS models the first Building in the first Site of the first Facility, the same element `BuildingSyncReader` reads. A configuration's premises are the whole building when they link that Building; its Site or Facility, when that Site or Facility contains no other Building element; its `Whole building` Section; Sections that cover all of its non-empty Sections; or a Building, Site or Facility link that covers it, together with its own Sections. This holds when the links are pooled across the systems of one configuration. Any other Building element, even an empty one, stops a Site or Facility link from counting. Other Buildings in the file, including empty ones and ones in other Sites or Facilities, do not affect Section links. `FloorAreas` on a `LinkedBuildingID` are ignored: a Building link is always the whole building. When premises name a building BOSS does not model, the plan falls back before binding. That covers another Building; another Site or Facility (one that does not hold the modeled Building); a Site or Facility that holds more than one Building; an ID the file has no element of that type for; a Section, Space or ThermalZone of another building; and a Building, Site or Facility link in a file with no modeled Building with an ID. The reason names the HVACSystem and the linked ID, and the modeled Building when there is one. These reasons are reported together with the other configuration reasons, but not when a matcher result already blocks (an unsupported configuration or a pairing conflict): that reason is reported first, and the premises are checked once it is resolved.
+Whole-building premises: BOSS models the first Building in the first Site of the first Facility, the same element `BuildingSyncReader` reads. A configuration's premises are the whole building when they link that Building; its Site or Facility, when that Site or Facility contains no other Building element; its `Whole building` Section; Sections that cover all of its non-empty Sections; or a Building, Site or Facility link that covers it, together with its own Sections. This holds when the links are pooled across the systems of one configuration. A DOAS, Ventilation Only or recovery record without its own `LinkedPremises` takes the premises of its linked deliveries, else its HVACSystem's. Any other Building element, even an empty one, stops a Site or Facility link from counting. Other Buildings in the file, including empty ones and ones in other Sites or Facilities, do not affect Section links. `FloorAreas` on a `LinkedBuildingID` are ignored: a Building link is always the whole building. When premises name a building BOSS does not model, the plan falls back before binding. That covers another Building; another Site or Facility (one that does not hold the modeled Building); a Site or Facility that holds more than one Building; an ID the file has no element of that type for; a Section, Space or ThermalZone of another building; and a Building, Site or Facility link in a file with no modeled Building with an ID. The reason names the HVACSystem and the linked ID, and the modeled Building when there is one. These reasons are reported together with the other configuration reasons, but not when a matcher result already blocks (an unsupported configuration or a pairing conflict): that reason is reported first, and the premises are checked once it is resolved.
 
 BOSS also falls back when:
 
@@ -100,9 +103,34 @@ BOSS also falls back when:
 
 On fallback, BOSS uses the `system_type` mapping below with `add_hvac` set to `true`.
 
-The log shows the HVAC decision in a planning block, printed before the first measure's populate block in the same style. It has one line per stage (checking inputs, excluding proposed systems, matching HVAC records, grouping configurations, checking compatibility, building steps, adding sizing and recovery), the building type and template, each excluded proposed system with the measure that proposes it, each matched record, the notes, and on fallback the reasons inside the stage that stopped the plan. It ends with `planned: detailed HVAC (topology).` or `planned: create_typical HVAC (fallback).`. The reader's building-type and template lookups are not logged during planning; they appear in the populate blocks that use them. Policy and approximation notes are warnings, and other notes are info. Fallback reasons are info when no HVACSystem is left to plan (none in the file, or all are proposed) or the file has only family-level data, which is a typical-HVAC file by design, and warnings otherwise, when detailed records exist but fail a check. Each planned HVAC step then gets its own populate block, after `create_typical_building_from_model`.
+The log shows the HVAC decision in a planning block, printed before the first measure's populate block in the same style. It has one line per stage reached (checking inputs, excluding proposed systems, matching HVAC records, grouping configurations, checking compatibility, building steps, adding sizing and recovery; a fallback stops at the stage that fell back), the building type and template, each excluded proposed system with the measure that proposes it, each matched record, the notes, and on fallback the reasons inside the stage that stopped the plan. It ends with `planned: detailed HVAC (topology).`, `planned: create_typical HVAC (fallback).`, or, when a stage raises, `planning failed.` after the error. The reader's building-type and template lookups are not logged during planning; they appear in the populate blocks that use them. Policy and approximation notes are warnings, and so are notes about unreferenced sources and plants (basis `unused`); other notes are info. Fallback reasons are info when no HVACSystem is left to plan or the file has only family-level data, which is a typical-HVAC file by design, and warnings otherwise, when detailed records exist but fail a check. No HVACSystem is left to plan when the file has none (`No HVACSystems in the facility.` or `No HVACSystem records.`), or when every one is proposed; then the reason names each one and the measure that proposes it (`No HVACSystem left to plan: HVACSystem-2 (AlternativeSystemReplacement in Measure-1).`). Family-level data includes HVACSystems whose only sources are `NoHeating` or `NoCooling` placeholders; an HVACSystem with other source or plant records but no Delivery or OtherHVACSystem is detailed, so its reason, which names those records, is a warning. Each planned HVAC step then gets its own populate block, after `create_typical_building_from_model`.
 
-#### Separate heating with cooling-only PTACs
+### Which HVAC path did a run take?
+
+- On success, the CLI prints `HVAC: detailed records -> hvac_pthp, hvac_doas` (with `(N warning notes)` when there are any) or `HVAC: create_typical fallback (N reasons)`, between the OSW path and the report path.
+- The log's planning block ends with `planned: detailed HVAC (topology).` or `planned: create_typical HVAC (fallback).`; on fallback the reasons are the lines just above it.
+- With `--require-detailed hvac`, a fallback plan still ends the planning block with `planned: create_typical HVAC (fallback).`. The error on stderr after it, and `"outcome": "failed"` with `failure.stage` `hvac_plan` in the report, show that no `in.osw` was written.
+- In the `create_typical_building_from_model` populate block, `add_hvac` is `set to 'false' (HVAC from detailed records; see planning block)` or `set to 'true' (fallback; see planning block)`.
+- `baseline/baseline_report.json` has `hvac.status` `topology` or `fallback`, `hvac.steps` (each with its `measure_dir_name`; `apply_hvac_topology_to_zone_scope` steps also have `topology_measure`, and `topology_arguments_json` when there are measure arguments), `hvac.messages` (the fallback reasons) and `hvac.notes` (each with `level`, `basis`, `applied` and `text`).
+
+The report also records the input file and its SHA-256 and the settings (`-v`, the template, `-w`, `--require-detailed` and `--allow-approximations`). For `l200_hvac/l200_pthp_doas.xml` its `hvac` entry is:
+
+```json
+"hvac": {
+  "status": "topology",
+  "steps": [
+    { "measure_dir_name": "apply_hvac_topology_to_zone_scope", "topology_measure": "hvac_pthp" },
+    { "measure_dir_name": "apply_hvac_topology_to_zone_scope", "topology_measure": "hvac_doas" },
+    { "measure_dir_name": "apply_standard_hvac_sizing_and_efficiency" }
+  ],
+  "messages": [],
+  "notes": []
+}
+```
+
+To fail instead of falling back, add `--require-detailed hvac` (see [Options](#options) and the [strict CLI example](#cli-example-require-detailed-hvac-with-no-approximations)).
+
+### Separate heating with cooling-only PTACs
 
 The gem's `hvac_heating_with_terminal_cooling` measure builds heating and cooling-only PTACs together, in zones that have no HVAC. BOSS maps two shapes to it, read from standard BuildingSync elements only.
 
@@ -114,20 +142,20 @@ The gem's `hvac_heating_with_terminal_cooling` measure builds heating and coolin
 
 The cooling-only Delivery is `ZoneEquipment` with no `Convection`, `Radiant`, `Other` or `FanBasedDistributionType`, and its CoolingSource is a packaged, air-cooled DX unit with `DXSystemType` `Packaged terminal air conditioner (PTAC)` (`PrimaryFuel` `Electricity` and `CoolingMedium` `Air` or `Refrigerant` when present). A baseboard Delivery that also has `Radiant`, `Other` or a `FanBasedDistributionType`, such as a radiant floor or a four-pipe fan coil, is not paired: in both encodings below, the reason names the extra element as "must be absent".
 
-Encoding: mapping document line 38 requires both source references on every Delivery, so the heating Delivery references a CoolingSource with `NoCooling`, and the PTAC Delivery a HeatingSource with `NoHeating`. This explicit form is a plain match. A Delivery that omits `CoolingSourceID` or `HeatingSourceID` is also read as heating-only or cooling-only, but that is BOSS policy: a warning note, and missing input that blocks with `--no-allow_approximations`.
+Encoding: mapping document line 38 requires both source references on every Delivery, so the heating Delivery references a CoolingSource with `NoCooling`, and the PTAC Delivery a HeatingSource with `NoHeating`. This explicit form is a plain match. A Delivery that omits `CoolingSourceID` or `HeatingSourceID` is also read as heating-only or cooling-only, but that is BOSS policy: a warning note, and missing input that blocks with `--no-allow-approximations`.
 
 Matching:
 
 - Premises are compared after normalization: premises that cover the modeled building (see Whole-building premises) count as that Building. For example, a heating delivery linked to a one-building Site pairs with a PTAC linked to its Building. When heating and PTAC deliveries cannot be paired, the reason shows such premises as `<linked premises>, read as Building <ID>`; other pairing hints show only the Building.
 - A heating Delivery and a PTAC Delivery on equal premises pair one-to-one. The deliveries left over form one configuration when the heating deliveries share one `heating_source`, both sides serve the same premises in total, and a side with several deliveries splits them into distinct Sections (not the `Whole building` Section), Spaces or ThermalZones. In one HVACSystem, every central furnace configuration must use the same furnace HeatingSource, and every hot-water baseboard configuration the same boiler plant: the measure builds one furnace loop or one boiler loop per call.
 - Configurations on overlapping premises block, since two configurations cannot serve the same zones (mapping document line 97). The reason names the pairs and says to combine the deliveries that serve the same zones, or to link each pair to distinct premises.
-- When heating and PTAC deliveries are left over on both sides, they block together, with a reason that names them and their premises. A Delivery left over on one side gets its own result; when that result blocks, the reason also says why it was not paired. (A furnace Delivery with `NoCooling` and `ZoningSystemType` `Single zone` can still match Warm Air Furnace on its own when it also records `AirDeliveryType` `Central fan`, `TerminalUnit` `CAV terminal box no reheat` and `ReheatSource` `None`, which that row requires.) A heating Delivery and a PTAC Delivery in different HVACSystems are not paired; the reason says to put them in one HVACSystem.
+- When heating and PTAC deliveries are left over on both sides, they block together, with a reason that names them and their premises. A Delivery left over on one side gets its own result; when that result blocks, the reason also says why it was not paired. (A furnace Delivery with `NoCooling` and `ZoningSystemType` `Single zone` can still match Warm Air Furnace on its own when it also records `AirDeliveryType` `Central fan`, `TerminalUnit` `CAV terminal box no reheat` and `ReheatSource` `None`, which that row requires.) A heating Delivery and a PTAC Delivery in different HVACSystems are not paired. When both HVACSystems are planned and the deliveries serve the same premises, their blocking reasons say to put them in one HVACSystem.
 
 `boiler_fuel` comes from the plant's `PrimaryFuel`, else the HeatingSource's; when both are present they must agree, and every heating Delivery of a configuration must have the same fuel. Supported fuels are `Natural gas`, `Electricity`, `Fuel oil no 2`, and `Propane` or `Liquid propane`. A missing or `Unknown` fuel blocks as missing input (BOSS does not assume natural gas). District steam or hot water, and any other fuel such as `Fuel oil no 1`, fall back with a reason that names the fuel.
 
 **A PTAC with hot water coil** is one `ZoneEquipment` Delivery, with no `Convection`, `Radiant`, `Other` or `FanBasedDistributionType`, that references the PTAC CoolingSource and a hot-water boiler HeatingSource as for `hot_water_baseboard`. It maps to `hot_water_ptac_coil`, with the same `boiler_fuel` rules.
 
-The mapping document's rows 72-74 predate the measure and still call these configurations not mappable; the measures-gem measure README documents them. BOSS therefore treats the explicit form and the hot water coil as plain matches, also with `--no-allow_approximations`.
+The mapping document's rows 72-74 predate the measure and still call these configurations not mappable; the measures-gem measure README documents them. BOSS therefore treats the explicit form and the hot water coil as plain matches, also with `--no-allow-approximations`.
 
 What the baseline builds: the central furnace option builds one constant-volume gas furnace air loop that serves every zone and supplies their outdoor air, plus one cooling-only PTAC without outdoor air in every zone. The baseboard options build a baseboard and a cooling-only PTAC in every zone, with a new boiler loop for hot water, and the PTACs supply the outdoor air unless a DOAS or ventilation-only configuration is also planned. The hot water coil option puts a hot-water coil in each PTAC, on a new boiler loop. These go into every model zone, including zones without a thermostat. A recorded `Quantity` other than 1 on the baseboard HeatingSource or the PTAC CoolingSource is reported as not transferred.
 
@@ -141,13 +169,7 @@ With other records:
 
 See `spec/files/v2.7.0/l200_hvac/Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml`, which restates the user-defined fields of `spec/files/v2.7.0/Example_NYC_Energy_Efficiency_Report_Property_2.xml` as standard elements in the explicit form, and the generated `l200_electric_baseboard_ptac.xml`, `l200_hot_water_baseboard_ptac.xml` and `l200_ptac_hot_water_coil.xml` beside it.
 
-BOSS writes `baseline/hvac_mapping_report.json` with the plan status, the `allow_approximations` setting, the HVAC steps, the fallback reasons and the notes. Add `--require_l200` (`require_l200: true`) to raise an error instead of falling back; the error lists the fallback reasons, and no OSW or report is written.
-
-```bash
-bundle exec boss write_baseline_osw my_buildingsync.xml -o ./output_dir --require_l200
-```
-
-Integration simulations (`spec/tests/integration/write_and_run_osws_spec.rb`) run the packaged rooftop heat pump without recovery (`example-smalloffice-level2.xml` and `example-smalloffice-level2-built-2012.xml`) and with recovery (`Example_ASHRAE_L2_Report_l200_erv.xml`, an edited derivative of `Example_ASHRAE_L2_Report.xml`), and every fixture in `spec/files/v2.7.0/l200_hvac` except `l200_electric_baseboard_ptac.xml` and `l200_ptac_hot_water_coil.xml`. Unit specs cover those two and the other cases.
+Integration simulations (`spec/tests/integration/write_and_run_osws_spec.rb`) run the packaged rooftop heat pump without recovery (`example-smalloffice-level2.xml` and `example-smalloffice-level2-built-2012.xml`) and with recovery (`Example_ASHRAE_L2_Report_l200_erv.xml`, an edited derivative of `Example_ASHRAE_L2_Report.xml`), and every fixture in `spec/files/v2.7.0/l200_hvac`; `l200_primaryschool_rtu_ac.xml` is marked pending: `create_typical_building_from_model` adds exhaust fans to its restroom and kitchen zones, and the topology measures create HVAC only in zones with no equipment. Unit specs plan every generated `l200_*.xml` fixture, with approximations allowed and not, and cover the other cases.
 
 ## OpenStudio Compatibility Version
 
@@ -167,9 +189,14 @@ The following section describes the data extracted from a BuildingSync XML file 
 [create_typical_building_from_model]: https://github.com/NatLabRockies/openstudio-model-articulation-gem/blob/v0.12.2/lib/measures/create_typical_building_from_model/README.md
 [SetLightingLoadsByLPD]: https://github.com/NatLabRockies/openstudio-common-measures-gem/blob/v0.12.3/lib/measures/SetLightingLoadsByLPD/README.md
 [set_electric_equipment_loads_by_epd]: https://github.com/NatLabRockies/openstudio-common-measures-gem/tree/v0.12.3/lib/measures/set_electric_equipment_loads_by_epd
+[replace_baseline_windows]: https://github.com/NatLabRockies/comstock/blob/393de7bf86479537f42ea36c91dd2ec7ae1259ea/resources/measures/replace_baseline_windows/README.md
 [openstudio_results]: https://github.com/NatLabRockies/openstudio-common-measures-gem/blob/v0.12.3/lib/measures/openstudio_results/README.md
+[apply_hvac_topology_to_zone_scope]: https://github.com/BuildingSync/buildingsync-measures-gem/blob/6ee630f71d5da01df79a2c0dab40b1e978c51556/lib/measures/apply_hvac_topology_to_zone_scope/README.md
+[apply_standard_hvac_sizing_and_efficiency]: https://github.com/BuildingSync/buildingsync-measures-gem/blob/6ee630f71d5da01df79a2c0dab40b1e978c51556/lib/measures/apply_standard_hvac_sizing_and_efficiency/README.md
+[upgrade_hvac_exhaust_air_energy_or_heat_recovery]: https://github.com/NatLabRockies/comstock/blob/393de7bf86479537f42ea36c91dd2ec7ae1259ea/resources/measures/upgrade_hvac_exhaust_air_energy_or_heat_recovery/README.md
+[modify_existing_heat_recovery]: https://github.com/BuildingSync/buildingsync-measures-gem/blob/6ee630f71d5da01df79a2c0dab40b1e978c51556/lib/measures/modify_existing_heat_recovery/README.md
 
-The table below maps in detail the BuildingSync XML data to measure inputs. Note that this is not always a one-to-one relationship. In the table below:
+The table below maps in detail the BuildingSync XML data to measure inputs. Note that this is not always a one-to-one relationship. It covers both HVAC paths: the four HVAC measures after `create_typical_building_from_model` are added only to detailed HVAC baselines (see [L200 Baseline HVAC](#l200-baseline-hvac)). In the table below:
 
 - read `.../Facility` as `/BuildingSync/Facilities/Facility`
 - read `.../Systems` as `/BuildingSync/Facilities/Facility/Systems`
@@ -197,13 +224,31 @@ The table below maps in detail the BuildingSync XML data to measure inputs. Note
 |                                        | story_multiplier_method |                                           | Hard Coded to to None                                                                                                                       |
 | [create_typical_building_from_model]   |                         |                                           |                                                                                                                                   |
 |                                        | template                | get_standard_template                     | either `.../Building/YearOfLastMajorRemodel` or `.../Building/YearOfConstruction`                                                |
-|                                        | system_type             | get_principal_HVAC_system_type            | at least one mappable entry of `.../Systems/HVACSystems/HVACSystem/PrincipalHVACSystemType`                                                                                  |
+|                                        | system_type             | get_principal_HVAC_system_type            | fallback baselines: the first `.../Systems/HVACSystems/HVACSystem/PrincipalHVACSystemType`, in document order, that maps to a `system_type` choice, else `Inferred`; detailed HVAC baselines: Hard Coded to `Inferred` (ignored, since `add_hvac` is `false`) |
 |                                        | add_swh                 |                                           | Hard Coded to to true                                                                                  |
-|                                        | add_hvac                |                                           | `true` for fallback baselines; `false` when an HVAC topology is applied (see [Baseline HVAC](#baseline-hvac))                                                                                  |
+|                                        | add_hvac                |                                           | `true` for fallback baselines; `false` when an HVAC topology is applied (see [L200 Baseline HVAC](#l200-baseline-hvac))                                                                                  |
+| [apply_hvac_topology_to_zone_scope]    |                         |                                           | detailed HVAC baselines only; one step per conditioning or ventilation configuration                                              |
+|                                        | topology_measure        |                                           | the configuration `BaselineHvacPlanner#plan` matches from the Delivery, HeatingSource, CoolingSource, plant and OtherHVACSystem records in `.../Systems/HVACSystems/HVACSystem` |
+|                                        | topology_arguments_json |                                           | measure arguments read from the same records, such as `heating_source` and `boiler_fuel`; only when there are any                 |
+|                                        | operation               |                                           | Hard Coded to `create`                                                                                                            |
+|                                        | zone_scope              |                                           | Hard Coded to `all_model_zones`                                                                                                   |
+|                                        | standards_template      | get_standard_template                     | either `.../Building/YearOfLastMajorRemodel` or `.../Building/YearOfConstruction`                                                |
+| [apply_standard_hvac_sizing_and_efficiency] |                    |                                           | detailed HVAC baselines only                                                                                                      |
+|                                        | standards_template      | get_standard_template                     | either `.../Building/YearOfLastMajorRemodel` or `.../Building/YearOfConstruction`                                                |
+| [upgrade_hvac_exhaust_air_energy_or_heat_recovery] |             |                                           | ComStock; detailed HVAC baselines with an audited HRV or ERV only; no arguments                                                    |
+| [modify_existing_heat_recovery]        |                         |                                           | detailed HVAC baselines with an audited `Heat recovery ventilator` only                                                           |
+|                                        | target_heat_exchanger_names |                                       | Hard Coded to `*`                                                                                                                 |
+|                                        | effectiveness_metric    |                                           | Hard Coded to `latent_effectiveness`                                                                                              |
+|                                        | effectiveness           |                                           | Hard Coded to `0.0`                                                                                                               |
 | [SetLightingLoadsByLPD]                |                         |                                           |                                                                                                                                   |
 |                                        | lpd                     | get_total_installed_power                 | `/InstalledPower` in ALL instances of `.../Systems/LightingSystems/LightingSystem`                                                                                   |
 | [set_electric_equipment_loads_by_epd]  |                         |                                           |                                                                                                                                   |
 |                                        | epd                     | get_total_weighted_average_load           | `/WeightedAverageLoad` in ALL instances of `.../Systems/PlugLoads/PlugLoad`                                                    |
+| [replace_baseline_windows]             |                         |                                           | ComStock; skipped when no window has all the values below                                                                         |
+|                                        | window_pane_type        | get_window_data                           | `FenestrationGlassLayers`, `GlassType` and `FenestrationFrameMaterial` of the first `.../Systems/FenestrationSystems/FenestrationSystem` with `FenestrationType/Window` whose values all map and that has the values below |
+|                                        | u_value_ip              | get_window_data                           | `FenestrationUFactor` of the same `FenestrationSystem`, else 1 / `FenestrationRValue`                                             |
+|                                        | shgc                    | get_window_data                           | `SolarHeatGainCoefficient` of the same `FenestrationSystem`                                                                       |
+|                                        | vlt                     | get_window_data                           | `VisibleTransmittance` of the same `FenestrationSystem`                                                                           |
 | [openstudio_results]                   |                         |                                                                                                                                   |
 
 
@@ -220,23 +265,36 @@ bundle exec boss help
 ### Commands
 
 ```bash
-bundle exec boss write_baseline_osw BUILDINGSYNC_FILE -o OUTPUT_PATH [options]
-bundle exec boss run_osw BUILDINGSYNC_FILE -o OUTPUT_PATH [options]
+bundle exec boss write_baseline_osw BUILDINGSYNC_FILE -o DIR [options]
+bundle exec boss run_osw -o DIR
 ```
 
-To get help text, type the following:
+To get help text, type the following (`bundle exec boss COMMAND --help` and `-h` show the same command help):
 ```bash
 bundle exec boss help [COMMAND]
 ```
 
 ### Options
 
-- `-o`, `--output_path` (required): directory where BOSS writes output (for example, use an XML-specific folder such as `output/v2.7.0/L100_Audit-1.0.0`)
-- `-w`, `--epw_path` (optional): path to a weather `.epw` file, relative to the current working directory or absolute; BOSS stores it as an absolute path in the generated OSW. If omitted, BOSS derives weather from the BuildingSync file when possible
-- `-v`, `--standard_version` (optional): modeling standard used by BOSS, such as `ASHRAE90.1` or `CaliforniaTitle24` (defaults to `ASHRAE90.1`)
-- `-r`, `--run` (optional, `write_baseline_osw` only): run the baseline workflow after writing the OSW
-- `--require_l200` (optional, `write_baseline_osw` only): fail instead of falling back to `create_typical_building_from_model` HVAC when the BuildingSync HVAC records cannot be mapped to the split HVAC measures
-- `--[no-]allow_approximations` (optional, `write_baseline_osw` only, default on): accept HVAC records that BOSS models by policy or as an approximation, such as ComStock heat or energy recovery, and log them as warnings. `--no-allow_approximations` keeps the mapping document's blocking rules for those records. Records that name no separate ventilation equipment or integrate outdoor air with the conditioning system do not block when their `LinkedDeliveryIDs` resolve to conditioned deliveries (mapping document rows 88 and 89). Every note is listed in `baseline/hvac_mapping_report.json`. Combine `--no-allow_approximations --require_l200` for a run that uses the audited HVAC exactly as the mapping document and the measures-gem measure READMEs allow, or fails
+- `-o`, `--output-path DIR` (required): directory where BOSS writes output (for example, use an XML-specific folder such as `output/v2.7.0/L100_Audit-1.0.0`). `write_baseline_osw` writes `DIR/baseline/in.osw` and `DIR/baseline/baseline_report.json`; `run_osw` runs the `in.osw` there
+- `-w`, `--epw-path EPW` (optional): path to a weather `.epw` file, relative to the current working directory or absolute; BOSS stores it as an absolute path in the generated OSW. If omitted, BOSS derives weather from the BuildingSync file when possible
+- `-v`, `--standard-version VERSION` (optional): modeling standard used by BOSS, such as `ASHRAE90.1` or `CaliforniaTitle24` (defaults to `ASHRAE90.1`)
+- `-r`, `--[no-]run` (optional, `write_baseline_osw` only, default off): run the baseline workflow after writing the OSW, as `run_osw` does. It is a switch (`-r`, `--run`, `--no-run`); a following `true` or `false` is read as its value
+- `--require-detailed PARTS` (optional, `write_baseline_osw` only): fail unless the listed parts are built from the file's data (accepted today: `hvac`). Other parts may still use prototype values; see `baseline/baseline_report.json`. `--require-detailed hvac` fails instead of falling back to `create_typical_building_from_model` HVAC when the BuildingSync HVAC records cannot be mapped to the buildingsync-measures-gem HVAC measures (see [L200 Baseline HVAC](#l200-baseline-hvac)). Parts BOSS can't require from the file's data yet (`lighting`, `plug_loads`, `windows`, `schedules`, `infiltration`, `envelope`, `service_hot_water`) are refused before anything is read or written. Give the option once, with every part separated by spaces or commas (BOSS refuses a repeated `--require-detailed`, which Thor would otherwise reduce to its last occurrence), and put `BUILDINGSYNC_FILE` before this option, since it takes every value up to the next option. A value that names no part (`,` or `''`) is refused
+- `--[no-]allow-approximations` (optional, `write_baseline_osw` only, default on): accept HVAC records that BOSS models by policy or as an approximation, and log them as warnings. `--no-allow-approximations` keeps the mapping document's blocking rules for those records, so they fall back to `create_typical_building_from_model` HVAC. Today only policy records are affected: ComStock heat or energy recovery, a heating-only or cooling-only Delivery that omits its `NoCooling` or `NoHeating` source reference, an economizer-only Delivery read as a central delivery's controls, and `VentilationType` `Unknown` read as untyped. No record is modeled as an approximation yet. Every note is listed in `baseline/baseline_report.json`
+
+What each combination gives:
+
+| Options | Detailed HVAC records map | They don't map |
+|---|---|---|
+| none | detailed HVAC, with any policy records as warning notes | `create_typical_building_from_model` HVAC |
+| `--require-detailed hvac` | the same | exit 1; failed report, no `in.osw` |
+| `--no-allow-approximations` | detailed HVAC if no policy record is needed, else `create_typical_building_from_model` HVAC | `create_typical_building_from_model` HVAC |
+| `--require-detailed hvac --no-allow-approximations` | detailed HVAC exactly as the mapping document and the measures-gem measure READMEs allow, else exit 1 | exit 1 |
+
+A missing measure repository that the baseline needs, or one not at its pinned commit, fails the write whatever the options (comstock on both HVAC paths, buildingsync-measures-gem for detailed HVAC; see install step 4).
+
+Long options accept `-` or `_` (`--require-detailed` = `--require_detailed`), and every on/off flag also has a `--no-` form. An unknown option, a missing `-o`, or any other usage error exits with status 1.
 
 ### CLI Example: Write a baseline OSW
 
@@ -259,9 +317,22 @@ bundle exec boss write_baseline_osw \
     -r
 ```
 
+### CLI Example: Require detailed HVAC, with no approximations
+
+`l200_ptac.xml` has detailed PTAC records that map exactly, so this writes `baseline/in.osw` and prints `HVAC: detailed records -> hvac_ptac`. When the HVAC can't be built exactly from a file's detailed records (for example `L100_Audit-1.0.0.xml`, which has only family-level data), the same options exit with status 1, write only a failed `baseline/baseline_report.json` and remove any earlier `baseline/in.osw`:
+
+```bash
+bundle exec boss write_baseline_osw \
+    "spec/files/v2.7.0/l200_hvac/l200_ptac.xml" \
+    -o output/v2.7.0/l200_ptac \
+    --require-detailed hvac --no-allow-approximations
+```
+
+To check which HVAC path any write took, see [Which HVAC path did a run take?](#which-hvac-path-did-a-run-take).
+
 ### CLI Example: Run an existing baseline OSW
 
-Use this when `output/v2.7.0/L100_Audit-1.0.0/baseline/in.osw` already exists:
+Use this after `write_baseline_osw` has written `output/v2.7.0/L100_Audit-1.0.0/baseline/in.osw`; `run_osw` refuses to run unless `baseline/baseline_report.json` beside it says `"outcome": "written"`:
 
 ```bash
 bundle exec boss run_osw \
@@ -271,12 +342,9 @@ bundle exec boss run_osw \
 ### Notes
 
 - If your file path contains spaces, wrap it in quotes.
-- The baseline OSW is written under `output_path/baseline/in.osw`.
-
-Example: 
-```bash
-bundle exec boss write_baseline_osw "spec/files/v2.7.0/L100_Audit-1.0.0.xml" -o output/v2.7.0/L100_Audit-1.0.0
-```
+- The baseline OSW is written under `DIR/baseline/in.osw` (`DIR` is `-o`), with `DIR/baseline/baseline_report.json` beside it. Once its options and output folder are accepted, each `write_baseline_osw` first removes both. The report records the input file, the settings, how the HVAC was built and, when the write fails, the stage and the message: `input` (the file is missing or can't be parsed, or the reader's own checks find input missing, such as no `OccupancyClassification`), `hvac_plan`, `measure_repos`, `output` (the report itself can't be written, so no `in.osw` is left either; this one is printed but can't be recorded) or `unexpected`. On success it prints three lines that name the OSW, say whether the HVAC came from the detailed records or the `create_typical_building_from_model` fallback, and name the report; with `-r`, the run's lines follow.
+- `run_osw` (and `-r`) run `in.osw` only when the report says `"outcome": "written"`, print the `completed_status` from `baseline/out.osw`, and exit with status 1 unless it is `Success`.
+- Expected failures (a bad option value, an `-o` that names a file, a missing or unreadable file, a required part that can't be built, a missing measure repository, a report that can't be written, a refused run) print one message and the report path, when there is one, on stderr and exit with status 1, without a backtrace.
 
 ## Tests
 
@@ -298,7 +366,7 @@ Run only the fast unit tests:
 bundle exec rspec spec/tests/unit
 ```
 
-Run the integration smoke subset (2 simulations):
+Run the integration smoke subset (2 L100 simulations, no L200 examples; CI does not use it):
 
 ```bash
 BOSS_SMOKE=1 bundle exec rspec spec/tests/integration
