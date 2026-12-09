@@ -39,15 +39,14 @@ repos:
       - resources/measures
 
   # BuildingSync HVAC topology measures. Not released as a gem yet, so BOSS installs them from
-  # GitHub with rake measures:install_external. The ref is pinned to a commit on the
-  # add-hvac_heating_with_terminal_cooling-measure branch; switch to a release tag once
-  # buildingsync-measures-gem publishes one.
+  # GitHub with rake measures:install_external. The ref is pinned to a commit on develop;
+  # switch to a release tag once buildingsync-measures-gem publishes one.
   # To test against a local checkout instead, replace url/ref with
   # local_path: ../../buildingsync-measures-gem
   - name: buildingsync-measures-gem
     url: https://github.com/BuildingSync/buildingsync-measures-gem.git
-    # PR #9 head, including PR #8's recovery-curve fix and the terminal-cooling priority fixes.
-    ref: 2ed730e0c5766830797a58866e132b108d36591c
+    # develop after merging PRs #8, #9 and #15 (zone exhaust fans no longer block topology create).
+    ref: 02ac7fa98377b22473663a12f02f2fed26176538
     measure_roots:
       - lib/measures
     scenario_only: true

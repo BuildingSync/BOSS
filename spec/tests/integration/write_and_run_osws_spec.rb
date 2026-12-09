@@ -44,9 +44,6 @@ test_configs = test_configs.select { |config| SMOKE_FILES.include?(config[0]) } 
 # a fallback or on any other error, and fails once it passes.
 # The l200_hvac/l200_*.xml files come from spec/files/v2.7.0/l200_hvac/generate.rb and use template 90.1-2013;
 # Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml is hand-written and uses DOE Ref Pre-1980.
-EXHAUST_CONFLICT = ['create_typical adds FanZoneExhaust to the restroom and kitchen zones, ' \
-                    "and the topology measures' create refuses zones with equipment (buildingsync-measures-gem fix planned)",
-                    /PSZ-AC creation requires unserved zones\. Conflicts: (?=.*Kitchen)(?=.*Restroom)/].freeze
 topology_configs = {
   'example-smalloffice-level2.xml' => [['hvac_packaged_rooftop_heat_pump'], 'DOE Ref 1980-2004'],
   'example-smalloffice-level2-built-2012.xml' => [['hvac_packaged_rooftop_heat_pump'], '90.1-2013'],
@@ -69,7 +66,7 @@ topology_configs = {
   # Added after the others so that the shards of the entries above do not change.
   'l200_hvac/l200_electric_baseboard_ptac.xml' => [['hvac_heating_with_terminal_cooling'], '90.1-2013'],
   'l200_hvac/l200_ptac_hot_water_coil.xml' => [['hvac_heating_with_terminal_cooling'], '90.1-2013'],
-  'l200_hvac/l200_primaryschool_rtu_ac.xml' => [['hvac_packaged_rooftop_ac'], '90.1-2013', EXHAUST_CONFLICT]
+  'l200_hvac/l200_primaryschool_rtu_ac.xml' => [['hvac_packaged_rooftop_ac'], '90.1-2013']
 }
 
 # Final conditions that show which heating_source branch of hvac_heating_with_terminal_cooling ran.

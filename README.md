@@ -173,7 +173,7 @@ With other records:
 
 See `spec/files/v2.7.0/l200_hvac/Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml`, which restates the user-defined fields of `spec/files/v2.7.0/Example_NYC_Energy_Efficiency_Report_Property_2.xml` as standard elements in the explicit form, and the generated `l200_electric_baseboard_ptac.xml`, `l200_hot_water_baseboard_ptac.xml` and `l200_ptac_hot_water_coil.xml` beside it.
 
-Integration simulations (`spec/tests/integration/write_and_run_osws_spec.rb`) run the packaged rooftop heat pump without recovery (`example-smalloffice-level2.xml` and `example-smalloffice-level2-built-2012.xml`) and with recovery (`Example_ASHRAE_L2_Report_l200_erv.xml`, an edited derivative of `Example_ASHRAE_L2_Report.xml`), and every fixture in `spec/files/v2.7.0/l200_hvac`; `l200_primaryschool_rtu_ac.xml` is marked pending: `create_typical_building_from_model` adds exhaust fans to its restroom and kitchen zones, and the topology measures create HVAC only in zones with no equipment. Unit specs plan every generated `l200_*.xml` fixture, with approximations allowed and not, and cover the other cases.
+Integration simulations (`spec/tests/integration/write_and_run_osws_spec.rb`) run the packaged rooftop heat pump without recovery (`example-smalloffice-level2.xml` and `example-smalloffice-level2-built-2012.xml`) and with recovery (`Example_ASHRAE_L2_Report_l200_erv.xml`, an edited derivative of `Example_ASHRAE_L2_Report.xml`), and every fixture in `spec/files/v2.7.0/l200_hvac`, including `l200_primaryschool_rtu_ac.xml`, whose restroom and kitchen zones have `create_typical_building_from_model` exhaust fans that the topology measures keep. Unit specs plan every generated `l200_*.xml` fixture, with approximations allowed and not, and cover the other cases.
 
 ## OpenStudio Compatibility Version
 
@@ -195,10 +195,10 @@ The following section describes the data extracted from a BuildingSync XML file 
 [set_electric_equipment_loads_by_epd]: https://github.com/NatLabRockies/openstudio-common-measures-gem/tree/v0.12.3/lib/measures/set_electric_equipment_loads_by_epd
 [replace_baseline_windows]: https://github.com/NatLabRockies/comstock/blob/393de7bf86479537f42ea36c91dd2ec7ae1259ea/resources/measures/replace_baseline_windows/README.md
 [openstudio_results]: https://github.com/NatLabRockies/openstudio-common-measures-gem/blob/v0.12.3/lib/measures/openstudio_results/README.md
-[apply_hvac_topology_to_zone_scope]: https://github.com/BuildingSync/buildingsync-measures-gem/blob/2ed730e0c5766830797a58866e132b108d36591c/lib/measures/apply_hvac_topology_to_zone_scope/README.md
-[apply_standard_hvac_sizing_and_efficiency]: https://github.com/BuildingSync/buildingsync-measures-gem/blob/2ed730e0c5766830797a58866e132b108d36591c/lib/measures/apply_standard_hvac_sizing_and_efficiency/README.md
+[apply_hvac_topology_to_zone_scope]: https://github.com/BuildingSync/buildingsync-measures-gem/blob/02ac7fa98377b22473663a12f02f2fed26176538/lib/measures/apply_hvac_topology_to_zone_scope/README.md
+[apply_standard_hvac_sizing_and_efficiency]: https://github.com/BuildingSync/buildingsync-measures-gem/blob/02ac7fa98377b22473663a12f02f2fed26176538/lib/measures/apply_standard_hvac_sizing_and_efficiency/README.md
 [upgrade_hvac_exhaust_air_energy_or_heat_recovery]: https://github.com/NatLabRockies/comstock/blob/393de7bf86479537f42ea36c91dd2ec7ae1259ea/resources/measures/upgrade_hvac_exhaust_air_energy_or_heat_recovery/README.md
-[modify_existing_heat_recovery]: https://github.com/BuildingSync/buildingsync-measures-gem/blob/2ed730e0c5766830797a58866e132b108d36591c/lib/measures/modify_existing_heat_recovery/README.md
+[modify_existing_heat_recovery]: https://github.com/BuildingSync/buildingsync-measures-gem/blob/02ac7fa98377b22473663a12f02f2fed26176538/lib/measures/modify_existing_heat_recovery/README.md
 
 The table below maps in detail the BuildingSync XML data to measure inputs. Note that this is not always a one-to-one relationship. It covers both HVAC paths: the four HVAC measures after `create_typical_building_from_model` are added only to detailed HVAC baselines (see [L200 Baseline HVAC](#l200-baseline-hvac)). In the table below:
 
