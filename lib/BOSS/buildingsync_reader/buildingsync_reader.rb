@@ -304,7 +304,7 @@ module BOSS
       BOSS.BOSS_logger.info("|\t|\t|\t|\t- checking year of construction...")
       year_of_construction = @building_xml.elements["#{@ns}YearOfConstruction"]&.text
       BOSS.BOSS_logger.info("|\t|\t|\t|\t  year of construction: #{year_of_construction}...")
-       return year_of_construction.to_f if !year_of_construction.nil?
+      return year_of_construction.to_f if !year_of_construction.nil?
     end
 
     #  map year built and standard_to_be_used to a standard_template
@@ -478,6 +478,9 @@ module BOSS
           return window_pane_type, fenestration_u_factor, solar_heat_gain_coefficient, visible_transmittance
         end
       end
+      # no valid windows
+      return nil
+    end
 
     def _get_systems(system_name, system_path)
       BOSS.BOSS_logger.info("|\t|\t|\t- finding all #{system_name} systems...")
@@ -509,7 +512,5 @@ module BOSS
       return nil, nil
     end
 
-    return nil
   end
-end
 end
