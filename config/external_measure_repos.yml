@@ -46,7 +46,8 @@ repos:
   # local_path: ../../buildingsync-measures-gem
   - name: buildingsync-measures-gem
     url: https://github.com/BuildingSync/buildingsync-measures-gem.git
-    ref: 6ee630f71d5da01df79a2c0dab40b1e978c51556
+    # PR #9 head, including PR #8's recovery-curve fix and the terminal-cooling priority fixes.
+    ref: 2ed730e0c5766830797a58866e132b108d36591c
     measure_roots:
       - lib/measures
     scenario_only: true

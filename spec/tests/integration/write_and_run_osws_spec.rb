@@ -154,6 +154,11 @@ RSpec.describe 'BOSS' do
         topology.each { |step| expect(step[:result][:step_result]).to eq 'Success' }
         if TOPOLOGY_CONDITIONS.key?(file_name)
           expect(topology.first[:result][:step_final_condition]).to match(TOPOLOGY_CONDITIONS[file_name])
+          model = OpenStudio::Model::Model.load(File.join(output_path, 'baseline', 'in.osm')).get
+          model.getZoneHVACPackagedTerminalAirConditioners.each do |ptac|
+            equipment = ptac.thermalZone.get.equipmentInHeatingOrder
+            expect(equipment.first.handle).to eq(ptac.handle)
+          end
         end
         if file_name.start_with?('example-smalloffice-level2')
           expect(topology.first[:result][:step_final_condition])
@@ -176,11 +181,11 @@ RSpec.describe 'BOSS' do
         expect(out_osw[:completed_status]).to eq 'Success'
         names = out_osw[:steps].map { |step| step[:measure_dir_name] }
         tail = ['apply_hvac_topology_to_zone_scope', 'apply_standard_hvac_sizing_and_efficiency',
-                'upgrade_hvac_exhaust_air_energy_or_heat_recovery']
+                'upgrade_hvac_exhaust_air_energy_or_heat_recovery', 'modify_existing_heat_recovery']
         expect(names & tail).to eq tail
-        # An audited ERV gets no effectiveness step (comstock_erv gives part-flow effectiveness above 1).
-        expect(names).not_to include('modify_existing_heat_recovery')
         steps = out_osw[:steps].to_h { |step| [step[:measure_dir_name], step] }
+        expect(steps['modify_existing_heat_recovery'][:arguments])
+          .to eq(target_heat_exchanger_names: '*', effectiveness_metric: 'comstock_erv')
         expect(steps['create_typical_building_from_model'][:arguments][:add_hvac]).to be false
         expect(steps['apply_hvac_topology_to_zone_scope'][:result][:step_final_condition]).to match(/PSZ-HP/)
         tail.each { |name| expect(steps[name][:result][:step_result]).to eq('Success'), name }
@@ -197,13 +202,14 @@ RSpec.describe 'BOSS' do
         # One exchanger per loop: catches a second sizing pass adding duplicates (D2).
         expect(exchangers.size).to eq(affected[:value] + existing)
         exchangers.each do |hx|
-          # In 3C ComStock picks an HRV, so the audited ERV is modeled as an HRV (see the recovery note).
-          # Latent is 0 at 100% flow, and the part-flow table only scales it, so only sensible needs the
-          # part-flow check (OpenStudio can't read ComStock's latent table at 0.75 anyway).
-          expect(hx.latentEffectivenessat100HeatingAirFlow).to be_within(1e-6).of(0.0)
-          expect(hx.latentEffectivenessat100CoolingAirFlow).to be_within(1e-6).of(0.0)
-          [hx.sensibleEffectivenessat75HeatingAirFlow, hx.sensibleEffectivenessat75CoolingAirFlow].each do |value|
-            expect(value).to be <= 1.0
+          # The audited ERV retains latent recovery even though ComStock initially picks an HRV in 3C.
+          {
+            sensibleEffectivenessat100HeatingAirFlow: 0.675, sensibleEffectivenessat75HeatingAirFlow: 0.702,
+            latentEffectivenessat100HeatingAirFlow: 0.549, latentEffectivenessat75HeatingAirFlow: 0.612,
+            sensibleEffectivenessat100CoolingAirFlow: 0.675, sensibleEffectivenessat75CoolingAirFlow: 0.702,
+            latentEffectivenessat100CoolingAirFlow: 0.495, latentEffectivenessat75CoolingAirFlow: 0.540
+          }.each do |field, expected|
+            expect(hx.public_send(field)).to be_within(1e-6).of(expected), field.to_s
           end
         end
         err = File.read(File.join(output_path, 'baseline', 'eplusout.err'))

@@ -12,13 +12,12 @@ flowchart TD
   ALL -- yes --> GROUP["group: split off recovery matches; group the rest by<br/>(measure, measure_arguments); merge each group's premises<br/>(normalize_premises: premises covering the modeled Building<br/>→ that Building); split into conditioning and ventilation"]
   GROUP --> CFG["check_compatibility: collect configuration reasons:<br/>each match's premises name the modeled Building<br/>(other Building, other Site/Facility, multi-building Site/Facility,<br/>unknown ID, part of another Building → reason naming<br/>the HVACSystem, the linked ID and the modeled Building if any);<br/>exactly 1 conditioning; at most 1 ventilation;<br/>ventilation only if conditioning builds no air loop<br/>(Result air_loop nil: ptac, pthp, four_pipe_fan_coil, vrf,<br/>heating_with_terminal_cooling except central_gas_furnace)"]
   CFG --> REC["check_compatibility: with recovery and one conditioning configuration,<br/>add recovery reasons: conditioning has an air_loop<br/>(RTU AC/HP, warm air furnace, PVAV/VAV HW reheat,<br/>central_gas_furnace pair); recovery links every<br/>air_loop delivery_id; recovery and host both<br/>the modeled Building; no ventilation;<br/>one HRV/ERV type"]
-  REC --> APX["check_compatibility:<br/>approximation_notes: with no<br/>ventilation configuration, each<br/>hvac_heating_with_terminal_cooling<br/>match with electric_baseboard<br/>or hot_water_baseboard gets<br/>a copy with basis approximation<br/>(buildingsync-measures-gem#12):<br/>a note (WARN) with approximations,<br/>else a reason"]
-  APX --> ANYR{"check_compatibility: any reasons?<br/>(all reported together)"}
+  REC --> ANYR{"check_compatibility: any reasons?<br/>(all reported together)"}
   ANYR -- yes --> FB
   ANYR -- no --> BUILD["build_steps: HvacStepBuilder.build<br/>conditioning: given operation (create/replace;<br/>not checked by the planner)<br/>ventilation: always create"]
   BUILD --> OK{"build_steps: all bindings bound?<br/>(replace on hvac_heating_with_terminal_cooling:<br/>not_mappable)"}
   OK -- no --> FB
-  OK -- yes --> SIZE["add_sizing_and_recovery:<br/>steps: conditioning → ventilation →<br/>apply_standard_hvac_sizing_and_efficiency(template)<br/>→ ComStock recovery (audited recovery only)<br/>→ modify_existing_heat_recovery latent 0<br/>(audited HRV only)"]
+  OK -- yes --> SIZE["add_sizing_and_recovery:<br/>steps: conditioning → ventilation →<br/>apply_standard_hvac_sizing_and_efficiency(template)<br/>→ ComStock recovery (audited recovery only)<br/>→ modify_existing_heat_recovery:<br/>HRV: latent 0; ERV: comstock_erv preset"]
   SIZE --> TOPO(["Plan :topology with steps and notes<br/>(kitchen/dining sentence for per_zone recovery hosts)"])
   FB(["Plan :fallback with reason messages and notes"])
   TOPO --> LOG["log_plan: one planning block on BOSS.BOSS_logger:<br/>a '- stage...' line per stage, matched records,<br/>note: lines (policy/approximation/unused WARN, others INFO),<br/>fallback reasons in the stage that stopped<br/>(INFO with no HVACSystem left or family-level data only, else WARN),<br/>then 'planned: detailed HVAC (topology).'<br/>or 'planned: create_typical HVAC (fallback).'"]

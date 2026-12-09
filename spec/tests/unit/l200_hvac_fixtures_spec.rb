@@ -99,24 +99,13 @@ RSpec.describe 'L200 HVAC fixtures' do
     expect(plan.steps.first[:arguments]).to include(topology_measure: 'hvac_packaged_rooftop_ac', standards_template: '90.1-2013')
   end
 
-  # Baseboard pairs without a DOAS are an approximation (buildingsync-measures-gem#12): file name => configuration.
-  approximate = { 'l200_electric_baseboard_ptac.xml' => matcher::TERMINAL_COOLING_CONFIGURATIONS['electric_baseboard'],
-                  'l200_hot_water_baseboard_ptac.xml' => matcher::TERMINAL_COOLING_CONFIGURATIONS['hot_water_baseboard'] }
-  strict_reason = lambda do |configuration|
-    "#{configuration} (approximation): #{BOSS::BaselineHvacPlanner::BASEBOARD_PRIORITY_NOTE} " \
-      "#{BOSS::BaselineHvacPlanner::BASEBOARD_PRIORITY_STRICT}"
-  end
   generated.each do |path|
     name = File.basename(path)
-    it "plans topology for #{name} #{approximate.key?(name) ? 'only with approximations' : 'in both modes'}" do
+    it "plans topology for #{name} in both modes" do
       [true, false].each do |allow|
         plan = BOSS::BaselineHvacPlanner.new(allow_approximations: allow).plan(hvac_systems.call(path), '90.1-2013')
-        if !allow && approximate.key?(name)
-          expect(plan.status).to eq :fallback
-          expect(plan.messages).to eq [strict_reason.call(approximate[name])]
-          next
-        end
         expect(plan.status).to eq(:topology), "allow_approximations #{allow}: #{plan.messages.join("\n")}"
+        expect(plan.note_entries.map { |n| n[:basis] }).not_to include(:approximation)
       end
     end
   end

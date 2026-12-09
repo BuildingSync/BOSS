@@ -452,7 +452,7 @@ RSpec.describe BOSS::HvacConfigurationMatcher do
 
     {
       'Heat recovery ventilator' => 'latent effectiveness to 0',
-      'Energy recovery ventilator' => 'modeled as an HRV (no latent recovery)'
+      'Energy recovery ventilator' => 'the comstock_erv preset to every heat exchanger, including those 90.1 requires'
     }.each do |type, text|
       it "explains what ComStock and BOSS build for a #{type}" do
         messages = match_from(with_recovery.call(recovery.call(type:))).last.messages.join(' ')
