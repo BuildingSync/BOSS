@@ -514,22 +514,25 @@ module BOSS
 
     # first valid window that has all mappable fields
     def get_window_data
-      # if no windows, return nil
-      fenestration_systems = @facility_xml.elements.each("#{@ns}Systems/#{@ns}FenestrationSystems/#{@ns}FenestrationSystem") {|s| s}
-      return nil if fenestration_systems.nil?
+      fenestration_systems = _get_systems("Fenestration", "#{@ns}FenestrationSystems/#{@ns}FenestrationSystem")
+      return nil if fenestration_systems.nil? || fenestration_systems.empty?
 
       # get all windows
+      BOSS.BOSS_logger.info("|\t|\t|\t- finding windows in fenestration systems...")
       windows = fenestration_systems.select {|fs| fs.elements["#{@ns}FenestrationType/#{@ns}Window"] }
-      return nil if windows.empty?
-
+      if windows.empty?
+        BOSS.BOSS_logger.info("|\t|\t|\t  #{windows.length} windows found")
+        return nil
+      end
       # iter through windows until we get one with all the required fields
+      BOSS.BOSS_logger.info("|\t|\t|\t- iterating through windows until a valid one...")
       windows.each do |window|
         # get data
         fenestration_frame_material = window.elements["#{@ns}FenestrationFrameMaterial"]&.text
         glass_type = window.elements["#{@ns}GlassType"]&.text
         fenestration_glass_layers = window.elements["#{@ns}FenestrationGlassLayers"]&.text
         solar_heat_gain_coefficient = window.elements["#{@ns}SolarHeatGainCoefficient"]&.text
-        visible_transmittance = window.elements["#{@ns}VisibleTransmitance"]&.text
+        visible_transmittance = window.elements["#{@ns}VisibleTransmittance"]&.text
 
         # We only need one of fenestration_u_factor/fenestration_r_value
         fenestration_u_factor = window.elements["#{@ns}FenestrationUFactor"]&.text
@@ -542,6 +545,15 @@ module BOSS
         os_fenestration_frame_material = BuildingSyncToOSSystemMaps.get_frame_material_map[fenestration_frame_material.to_s]
         os_glass_type = BuildingSyncToOSSystemMaps.get_glass_type_map[glass_type.to_s]
         os_fenestration_glass_layers = BuildingSyncToOSSystemMaps.get_glass_layers_map[fenestration_glass_layers.to_s]
+
+        BOSS.BOSS_logger.info("|\t|\t|\t|\t-  #{[
+          "os_fenestration_frame_material: #{os_fenestration_frame_material}",
+          "os_glass_type: #{os_glass_type}",
+          "os_fenestration_glass_layers: #{os_fenestration_glass_layers}",
+          "fenestration_u_factor: #{fenestration_u_factor}",
+          "solar_heat_gain_coefficient: #{solar_heat_gain_coefficient}",
+          "visible_transmittance: #{visible_transmittance}",
+        ].join(', ')}")
 
         # return if we can use this one
         if (
@@ -556,7 +568,8 @@ module BOSS
           return window_pane_type, fenestration_u_factor, solar_heat_gain_coefficient, visible_transmittance
         end
       end
-    return nil
+      BOSS.BOSS_logger.info("|\t|\t|\t  No valid windows found")
+      return nil
+    end
   end
-end
 end

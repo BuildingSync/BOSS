@@ -269,24 +269,41 @@ class OSWArgPopulator
   end
 
   def self.populate_replace_baseline_windows_args(osw, bsync_reader)
+    BOSS.BOSS_logger.info("+++++++++++++++++++++++++++ populating measure replace_baseline_windows +++++++++++++++++++++++")
     osw[:steps].append({"measure_dir_name": "replace_baseline_windows", "arguments": {}})
     set_measure_argument = lambda {| key, value | OpenStudio::Extension.set_measure_argument(osw, "replace_baseline_windows", key, value) }
 
     # skip if no window_data
+    BOSS.BOSS_logger.info("|\t- gathering measure requirements...")
     window_data = bsync_reader.get_window_data
     if window_data.nil?
+      BOSS.BOSS_logger.info("|\t  measure requirements unmet. Skippping.")
+      BOSS.BOSS_logger.info("+++++++++++++++++++++++++++++++++++ skipped. ++++++++++++++++++++++++++++++++++++++++")
+      BOSS.BOSS_logger.info("")
       set_measure_argument.call("__SKIP__", true)
       return
     end
-    window_pane_type, fenestration_u_factor, solar_heat_gain_coefficient, visible_transmittance = window_data
+    window_pane_type, u_value_ip, shgc, vlt = window_data
 
     # Add args
     # -  __SKIP__
     set_measure_argument.call("__SKIP__", false)
+    # -  window_pane_type
+    BOSS.BOSS_logger.info("|\t- setting arg 'window_pane_type'...")
+    BOSS.BOSS_logger.info("|\t  set to #{window_pane_type}")
     set_measure_argument.call("window_pane_type", window_pane_type)
-    set_measure_argument.call("u_value_ip", fenestration_u_factor)
-    set_measure_argument.call("shgc", solar_heat_gain_coefficient)
-    set_measure_argument.call("vlt", visible_transmittance)
+    # -  u_value_ip
+    BOSS.BOSS_logger.info("|\t- setting arg 'u_value_ip'...")
+    BOSS.BOSS_logger.info("|\t  set to #{u_value_ip}")
+    set_measure_argument.call("u_value_ip", u_value_ip)
+    # -  shgc
+    BOSS.BOSS_logger.info("|\t- setting arg 'shgc'...")
+    BOSS.BOSS_logger.info("|\t  set to #{shgc}")
+    set_measure_argument.call("shgc", shgc)
+    # -  vlt
+    BOSS.BOSS_logger.info("|\t- setting arg 'vlt'...")
+    BOSS.BOSS_logger.info("|\t  set to #{vlt}")
+    set_measure_argument.call("vlt", vlt)
 
   end
 
