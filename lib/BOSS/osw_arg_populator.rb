@@ -269,25 +269,93 @@ class OSWArgPopulator
   end
 
   def self.populate_replace_baseline_windows_args(osw, bsync_reader)
+    BOSS.BOSS_logger.info("+++++++++++++++++++++++++++ populating measure replace_baseline_windows +++++++++++++++++++++++")
     osw[:steps].append({"measure_dir_name": "replace_baseline_windows", "arguments": {}})
     set_measure_argument = lambda {| key, value | OpenStudio::Extension.set_measure_argument(osw, "replace_baseline_windows", key, value) }
 
     # skip if no window_data
+    BOSS.BOSS_logger.info("|\t- gathering measure requirements...")
     window_data = bsync_reader.get_window_data
     if window_data.nil?
+      BOSS.BOSS_logger.info("|\t  measure requirements unmet. Skippping.")
+      BOSS.BOSS_logger.info("+++++++++++++++++++++++++++++++++++ skipped. ++++++++++++++++++++++++++++++++++++++++")
+      BOSS.BOSS_logger.info("")
       set_measure_argument.call("__SKIP__", true)
       return
     end
-    window_pane_type, fenestration_u_factor, solar_heat_gain_coefficient, visible_transmittance = window_data
+    window_pane_type, u_value_ip, shgc, vlt = window_data
 
     # Add args
     # -  __SKIP__
     set_measure_argument.call("__SKIP__", false)
+    # -  window_pane_type
+    BOSS.BOSS_logger.info("|\t- setting arg 'window_pane_type'...")
+    BOSS.BOSS_logger.info("|\t  set to #{window_pane_type}")
     set_measure_argument.call("window_pane_type", window_pane_type)
-    set_measure_argument.call("u_value_ip", fenestration_u_factor)
-    set_measure_argument.call("shgc", solar_heat_gain_coefficient)
-    set_measure_argument.call("vlt", visible_transmittance)
+    # -  u_value_ip
+    BOSS.BOSS_logger.info("|\t- setting arg 'u_value_ip'...")
+    BOSS.BOSS_logger.info("|\t  set to #{u_value_ip}")
+    set_measure_argument.call("u_value_ip", u_value_ip)
+    # -  shgc
+    BOSS.BOSS_logger.info("|\t- setting arg 'shgc'...")
+    BOSS.BOSS_logger.info("|\t  set to #{shgc}")
+    set_measure_argument.call("shgc", shgc)
+    # -  vlt
+    BOSS.BOSS_logger.info("|\t- setting arg 'vlt'...")
+    BOSS.BOSS_logger.info("|\t  set to #{vlt}")
+    set_measure_argument.call("vlt", vlt)
 
+  end
+
+  def self.populate_modify_envelope_insulation(osw, bsync_reader)
+    BOSS.BOSS_logger.info("+++++++++++++++++++++++++++ populating measure modify_envelope_insulation +++++++++++++++++++++++")
+    osw[:steps].append({"measure_dir_name": "modify_envelope_insulation", "arguments": {}})
+    set_measure_argument = lambda {| key, value | OpenStudio::Extension.set_measure_argument(osw, "modify_envelope_insulation", key, value) }
+
+    # Add args
+    # -  __SKIP__
+    set_measure_argument.call("__SKIP__", false)
+
+    BOSS.BOSS_logger.info("|\t- gathering measure requirements...")
+    BOSS.BOSS_logger.info("|\t|\t- calculating wall r value and u factor...")
+    wall_target_rvalue, wall_target_uvalue = bsync_reader.get_wall_target_r_value_and_u_factor
+    BOSS.BOSS_logger.info("|\t|\t- calculating roof r value and u factor...")
+    roof_target_rvalue, roof_target_uvalue = bsync_reader.get_roof_target_r_value_and_u_factor
+    BOSS.BOSS_logger.info("|\t|\t- calculating floor r value and u factor...")
+    floor_target_rvalue, floor_target_uvalue = bsync_reader.get_floor_target_r_value_and_u_factor
+
+    # -  wall_target_rvalue
+    BOSS.BOSS_logger.info("|\t- setting arg 'wall_target_rvalue'...")
+    BOSS.BOSS_logger.info("|\t  set to #{wall_target_rvalue}")
+    set_measure_argument.call("wall_target_rvalue", wall_target_rvalue)
+
+    # -  wall_target_uvalue
+    BOSS.BOSS_logger.info("|\t- setting arg 'wall_target_uvalue'...")
+    BOSS.BOSS_logger.info("|\t  set to #{wall_target_uvalue}")
+    set_measure_argument.call("wall_target_uvalue", wall_target_uvalue)
+
+    # -  roof_target_rvalue
+    BOSS.BOSS_logger.info("|\t- setting arg 'roof_target_rvalue'...")
+    BOSS.BOSS_logger.info("|\t  set to #{roof_target_rvalue}")
+    set_measure_argument.call("roof_target_rvalue", roof_target_rvalue)
+
+    # -  roof_target_uvalue
+    BOSS.BOSS_logger.info("|\t- setting arg 'roof_target_uvalue'...")
+    BOSS.BOSS_logger.info("|\t  set to #{roof_target_uvalue}")
+    set_measure_argument.call("roof_target_uvalue", roof_target_uvalue)
+
+    # -  floor_target_rvalue
+    BOSS.BOSS_logger.info("|\t- setting arg 'floor_target_rvalue'...")
+    BOSS.BOSS_logger.info("|\t  set to #{floor_target_rvalue}")
+    set_measure_argument.call("floor_target_rvalue", floor_target_rvalue)
+
+    # -  floor_target_uvalue
+    BOSS.BOSS_logger.info("|\t- setting arg 'floor_target_uvalue'...")
+    BOSS.BOSS_logger.info("|\t  set to #{floor_target_uvalue}")
+    set_measure_argument.call("floor_target_uvalue", floor_target_uvalue)
+
+    BOSS.BOSS_logger.info("++++++++++++++++++++++++++++++++++ populated. +++++++++++++++++++++++++++++++++++++++")
+    BOSS.BOSS_logger.info("")
   end
 
   def self.populate_openstudio_results_args(osw, bsync_reader)

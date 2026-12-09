@@ -25,3 +25,9 @@ repos:
     measure_roots:
       - measures
       - resources/measures
+
+  - name: buildingsync-measures
+    url: https://github.com/BuildingSync/buildingsync-measures-gem.git
+    ref: develop
+    measure_roots:
+      - lib/measures
