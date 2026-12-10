@@ -570,13 +570,13 @@
         <WallSystems>
           <WallSystem ID="Wall-1">
             <ExteriorWallConstruction>Wood frame</ExteriorWallConstruction>
-            <WallUFactor>0.547000</WallUFactor>
+            <WallUFactor>0.089000</WallUFactor>
           </WallSystem>
         </WallSystems>
         <RoofSystems>
           <RoofSystem ID="Roof-1">
             <RoofConstruction>Wood frame</RoofConstruction>
-            <RoofUFactor>4.706000</RoofUFactor>
+            <RoofUFactor>0.034000</RoofUFactor>
           </RoofSystem>
         </RoofSystems>
         <FenestrationSystems>
@@ -587,7 +587,7 @@
             <FenestrationFrameMaterial>Vinyl</FenestrationFrameMaterial>
             <GlassType>Clear uncoated</GlassType>
             <FenestrationGlassLayers>Single pane</FenestrationGlassLayers>
-            <FenestrationUFactor>3.241000</FenestrationUFactor>
+            <FenestrationUFactor>0.570000</FenestrationUFactor>
             <SolarHeatGainCoefficient>0.391000</SolarHeatGainCoefficient>
             <VisibleTransmittance>0.391000</VisibleTransmittance>
           </FenestrationSystem>
@@ -610,7 +610,7 @@
               </Door>
             </FenestrationType>
             <FenestrationFrameMaterial>Steel</FenestrationFrameMaterial>
-            <FenestrationUFactor>2.839000</FenestrationUFactor>
+            <FenestrationUFactor>0.500000</FenestrationUFactor>
           </FenestrationSystem>
         </FenestrationSystems>
         <FoundationSystems>
@@ -618,7 +618,7 @@
             <GroundCouplings>
               <GroundCoupling>
                 <SlabOnGrade>
-                  <SlabUFactor>0.345000</SlabUFactor>
+                  <SlabUFactor>0.061000</SlabUFactor>
                 </SlabOnGrade>
               </GroundCoupling>
             </GroundCouplings>
