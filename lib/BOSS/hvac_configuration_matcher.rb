@@ -20,7 +20,7 @@ module BOSS
   #   arguments, and its premises; any other status carries the reason it does not match.
   # Called by: BaselineHvacPlanner#plan, which filters, groups and checks the results.
   #   It does not log; the planner reports what it returns.
-  # Flowchart: docs/L200-baseline-HVAC-flowcharts/l200_flow_1_matcher.mmd.
+  # Flowchart (overview): docs/L200-baseline-HVAC-flowcharts/l200_flow_0_overview.mmd.
   #
   # Every conditioning Delivery and every OtherHVACSystem is covered by exactly one Result, so no
   # constituent is dropped; a heating_with_terminal_cooling configuration covers its heating-only and
