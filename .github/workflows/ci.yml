@@ -43,6 +43,7 @@ jobs:
         git config --global --add safe.directory '*'
         gem install bundler -v 2.4.10
         bundle config set --local path "$GITHUB_WORKSPACE/.bundle/install"
+        bundle config set --local frozen true
         bundle install
         bundle exec rake measures:install_external
     - name: Run Unit Tests
@@ -119,6 +120,7 @@ jobs:
         git config --global --add safe.directory '*'
         gem install bundler -v 2.4.10
         bundle config set --local path "$GITHUB_WORKSPACE/.bundle/install"
+        bundle config set --local frozen true
         bundle install
         bundle exec rake measures:install_external
     - name: Run Integration Tests

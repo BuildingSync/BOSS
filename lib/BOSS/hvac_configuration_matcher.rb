@@ -38,9 +38,8 @@ module BOSS
     # Why a result may go ahead without being a plain match:
     #   :doc           - the mapping doc says the record does not block the conditioning match (rows 88-89)
     #   :policy        - BOSS accepts something the doc calls not mappable; needs allow_approximations
-    #   :approximation - a match that builds a measure the doc calls a mapping gap, or a plan-level
-    #                    approximation the planner adds (BaselineHvacPlanner#approximation_notes);
-    #                    needs allow_approximations
+    #   :approximation - a match that builds a measure the doc calls a mapping gap;
+    #                    needs allow_approximations (reserved for future mappings)
     #   :unused        - records in the file that nothing references, so the baseline does not use them;
     #                    never blocks (fix plan D5: data present but unused never fails)
     BASES = [:doc, :policy, :approximation, :unused].freeze
@@ -308,8 +307,9 @@ module BOSS
     # BuildingSync PrimaryFuel => hvac_heating_with_terminal_cooling boiler_fuel
     # ('Liquid propane' is the same fuel; EnergyPlus has one propane type.)
     BOILER_FUELS = { 'Natural gas' => 'NaturalGas', 'Electricity' => 'Electricity',
-                     'Fuel oil no 2' => 'FuelOilNo2', 'Propane' => 'Propane', 'Liquid propane' => 'Propane' }.freeze
-    BOILER_FUEL_NAMES = 'Natural gas, Electricity, Fuel oil no 2 or Propane'
+                     'Fuel oil no 1' => 'FuelOilNo1', 'Fuel oil no 2' => 'FuelOilNo2',
+                     'Propane' => 'Propane', 'Liquid propane' => 'Propane' }.freeze
+    BOILER_FUEL_NAMES = 'Natural gas, Electricity, Fuel oil no 1, Fuel oil no 2 or Propane'
     AIR_REFRIGERANT = ['Air', 'Refrigerant'].freeze
     FURNACE_TYPES = ['Warm air', 'Other'].freeze
     # HeatPumpBackupSystemFuel => hvac_packaged_rooftop_heat_pump supplemental_heating_fuel
@@ -689,11 +689,9 @@ module BOSS
     # :check is optional, as in DELIVERY_RULES. :air_loop is as in DELIVERY_RULES; the pair's air loop
     # carries the outdoor air of every heating delivery of that half.
     # :supersedes names NOT_MAPPABLE_DELIVERY rows that do not reject a half when its lambda is true,
-    # because the measure builds that configuration when paired (doc rows 72-74 predate it; the
-    # measures-gem measure README documents it). A superseded row still gives a plain match, so these
-    # pairs do not block here with allow_approximations false. The planner still falls back for a
-    # baseboard pair with no DOAS or ventilation-only configuration when approximations are not
-    # allowed (BaselineHvacPlanner#approximation_notes, buildingsync-measures-gem#12).
+    # because the measure builds that configuration when paired, as documented in the measures-gem
+    # mapping table and measure README. A superseded row still gives a plain match, so these pairs
+    # do not block with allow_approximations false, with or without a DOAS.
     TERMINAL_COOLING_HALVES = {
       'central_gas_furnace' => {
         required: ->(x) { !x.a.nil? && x.gas_air_furnace },
@@ -1569,7 +1567,7 @@ module BOSS
                   '(mapping doc row 83).'
       messages << RECOVERY_TYPE_NOTES.fetch(ventilation_type)
       messages << RECOVERY_RUN_TIME_NOTE + _ignored_suffix(other)
-      # ComStock takes no arguments; ventilation_type tells the planner whether to add the HRV step.
+      # ComStock takes no arguments; ventilation_type selects the planner's HRV or ERV modifier.
       _result(:match, sys_id, ids, premises, [:recovery, other.attributes['ID']], messages,
               configuration: RECOVERY_CONFIGURATION, measure: RECOVERY_MEASURE, basis: :policy,
               measure_arguments: { 'ventilation_type' => ventilation_type })
@@ -1594,9 +1592,9 @@ module BOSS
                                     "chose an ERV (humid zones), sensible effectiveness stays at ComStock's ERV value " \
                                     '(0.675) rather than its HRV value (about 0.75). Exchangers that 90.1 requires keep ' \
                                     'sensible 0.70/0.75.',
-      'Energy recovery ventilator' => 'ComStock adds an ERV in humid climate zones and an HRV elsewhere; outside humid zones ' \
-                                      'the audited ERV is modeled as an HRV (no latent recovery). Heat exchangers 90.1 ' \
-                                      'requires keep 90.1 ERV values.'
+      'Energy recovery ventilator' => 'ComStock adds an ERV in humid climate zones and an HRV elsewhere; BOSS then applies ' \
+                                      'the comstock_erv preset to every heat exchanger, including those 90.1 requires, ' \
+                                      'to model the audited ERV in every climate zone. Audited effectiveness values are not transferred.'
     }.freeze
     # Which loops get a 90.1 exchanger or are skipped by ComStock is decided only at run time.
     RECOVERY_RUN_TIME_NOTE = 'Where 90.1 requires energy recovery, the sizing step adds the heat exchanger and ComStock ' \

@@ -445,9 +445,10 @@ RSpec.describe BOSS::BaselineHvacPlanner do
 
       expect(plan.status).to eq(:topology), plan.messages.join("\n")
       expect(plan.steps.first[:arguments][:zone_scope]).to eq('all_model_zones')
-      # An energy recovery ventilator is left to ComStock, so no modify_existing_heat_recovery step follows.
-      expect(plan.steps.map { |step| step[:measure_dir_name] }.last(2))
-        .to eq(['apply_standard_hvac_sizing_and_efficiency', 'upgrade_hvac_exhaust_air_energy_or_heat_recovery'])
+      expect(plan.steps.map { |step| step[:measure_dir_name] }.last(3))
+        .to eq(['apply_standard_hvac_sizing_and_efficiency', 'upgrade_hvac_exhaust_air_energy_or_heat_recovery',
+                'modify_existing_heat_recovery'])
+      expect(plan.steps.last[:arguments]).to eq(target_heat_exchanger_names: '*', effectiveness_metric: 'comstock_erv')
     end
   end
 
@@ -670,11 +671,20 @@ RSpec.describe BOSS::BaselineHvacPlanner do
       )
     end
 
-    it 'leaves an energy recovery ventilator to ComStock with no effectiveness step' do
-      plan = plan_for([rtu.call, recovery.call(type: 'Energy recovery ventilator')], hvac_systems)
+    it 'appends one ComStock ERV preset after sizing and recovery for audited energy recovery ventilators' do
+      plan = plan_for([rtu.call, rtu.call('D-2'), recovery.call(type: 'Energy recovery ventilator'),
+                       recovery.call(['D-2'], id: 'O-2', type: 'Energy recovery ventilator')], hvac_systems)
 
       expect(plan.status).to eq(:topology), plan.messages.join("\n")
-      expect(plan.steps.last).to eq(measure_dir_name: 'upgrade_hvac_exhaust_air_energy_or_heat_recovery', arguments: {})
+      expect(plan.steps.map { |step| step[:measure_dir_name] }).to eq(
+        ['apply_hvac_topology_to_zone_scope', 'apply_standard_hvac_sizing_and_efficiency',
+         'upgrade_hvac_exhaust_air_energy_or_heat_recovery', 'modify_existing_heat_recovery']
+      )
+      expect(plan.steps[-2][:arguments]).to eq({})
+      expect(plan.steps.last).to eq(
+        measure_dir_name: 'modify_existing_heat_recovery',
+        arguments: { target_heat_exchanger_names: '*', effectiveness_metric: 'comstock_erv' }
+      )
     end
 
     it "covers a furnace pair through its air loop's furnace deliveries, leaving the PTAC deliveries unlinked" do
@@ -756,7 +766,8 @@ RSpec.describe BOSS::BaselineHvacPlanner do
       expect(plan.status).to eq(:topology), plan.messages.join("\n")
       expect(plan.steps.first[:arguments]).to include(topology_measure: 'hvac_packaged_rooftop_heat_pump',
                                                       topology_arguments_json: '{"supplemental_heating_fuel":"NaturalGas"}')
-      expect(plan.steps.last[:measure_dir_name]).to eq('upgrade_hvac_exhaust_air_energy_or_heat_recovery')
+      expect(plan.steps.last[:measure_dir_name]).to eq('modify_existing_heat_recovery')
+      expect(plan.steps.last[:arguments]).to eq(target_heat_exchanger_names: '*', effectiveness_metric: 'comstock_erv')
     end
 
     ['FullServiceRestaurant', 'RSD'].each do |building_type|
@@ -903,7 +914,8 @@ RSpec.describe BOSS::BaselineHvacPlanner do
       plan = described_class.new.plan(reader.get_hvac_systems_xml, reader.get_standard_template)
 
       expect(plan.status).to eq(:topology), plan.messages.join("\n")
-      expect(plan.steps.last[:measure_dir_name]).to eq('upgrade_hvac_exhaust_air_energy_or_heat_recovery')
+      expect(plan.steps.map { |step| step[:measure_dir_name] }.last(2))
+        .to eq(['upgrade_hvac_exhaust_air_energy_or_heat_recovery', 'modify_existing_heat_recovery'])
       expect(plan.note_entries.map { |n| n.slice(:level, :basis, :applied) })
         .to eq([{ level: :warn, basis: :policy, applied: true }, { level: :info, basis: :doc, applied: true }])
       expect(plan.note_entries.last[:text]).to include('(integrated, doc; O-INT, Delivery-45022120)')
