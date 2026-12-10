@@ -141,9 +141,18 @@ module BOSS
 
     # The measure elements that name a system as proposed.
     PROPOSED_REFS_XPATH = "//*[local-name()='Measure']/*[local-name()='TypeOfMeasure']//" \
-                          "*[local-name()='AlternativeSystemReplacement' or local-name()='ModifiedSystem']"
+                          "*[local-name()='AlternativeSystemReplacement' or local-name()='ModifiedSystem' or " \
+                          "local-name()='AlternativeSystemAdded']"
+    # Records inside an HVACSystem that a measure can name as proposed. exclude_proposed leaves out only
+    # whole HVACSystems, so a proposed one of these in a planned HVACSystem makes the plan fall back.
+    PROPOSED_RECORD_PATHS = { 'Delivery' => 'HeatingAndCoolingSystems/Deliveries/Delivery',
+                              'OtherHVACSystem' => 'OtherHVACSystems/OtherHVACSystem' }.freeze
+    # Added to that fallback reason when the measure modifies the existing record in place.
+    IN_PLACE_HINT = '; for a record modified in place (ExistingSystemAffected and ModifiedSystem with the same ID), ' \
+                    'give the modified record its own ID as well'
+    private_constant :PROPOSED_RECORD_PATHS, :IN_PLACE_HINT
 
-    # @return [Array<String>] HVACSystem IDs that measures name as alternatives or modified systems
+    # @return [Array<String>] HVACSystem IDs that measures name as alternatives, additions or modified systems
     def self.proposed_system_ids(hvac_systems)
       return [] if hvac_systems.nil?
 
@@ -193,7 +202,8 @@ module BOSS
     end
 
     # Stage: leave out the results of proposed systems (exclude_system_ids) and, when
-    # include_system_ids is given, of every HVACSystem not in it.
+    # include_system_ids is given, of every HVACSystem not in it. Falls back when a measure names a
+    # Delivery or OtherHVACSystem inside a planned HVACSystem as proposed (proposed_record_problems).
     def exclude_proposed(results, hvac_systems, include_system_ids, exclude_system_ids)
       log_stage('excluding proposed systems')
       kept = results.select { |result| planned?(result.hvac_system_id, include_system_ids, exclude_system_ids) }
@@ -206,7 +216,52 @@ module BOSS
       if kept.empty?
         fall_back!([excluded.empty? ? 'No HVACSystem records.' : "No HVACSystem left to plan: #{reasons.join(', ')}."], level: :info)
       end
+      problems = proposed_record_problems(hvac_systems, include_system_ids, exclude_system_ids)
+      fall_back!(problems) if !problems.empty?
       kept
+    end
+
+    # A Delivery or OtherHVACSystem that a measure names as proposed, inside an HVACSystem the plan
+    # keeps: planning that HVACSystem would build the proposed record into the baseline. Proposed
+    # HeatingSource, CoolingSource and plant records are not checked.
+    # @return [Array<String>] one fallback reason per such record
+    def proposed_record_problems(hvac_systems, include_system_ids, exclude_system_ids)
+      refs = REXML::XPath.match(hvac_systems.document, self.class::PROPOSED_REFS_XPATH)
+      return [] if refs.empty?
+
+      HvacConfigurationMatcher::Context.nodes(hvac_systems, 'HVACSystem').flat_map do |system|
+        system_id = system.attributes['ID']
+        next [] if !planned?(system_id, include_system_ids, exclude_system_ids)
+
+        label = system_id ? "HVACSystem #{system_id}" : 'an HVACSystem without an ID'
+        PROPOSED_RECORD_PATHS.flat_map do |kind, path|
+          HvacConfigurationMatcher::Context.nodes(system, path).filter_map do |record|
+            id = record.attributes['ID']
+            measures = id.nil? ? [] : proposing_measures(refs, id)
+            next if measures.empty?
+
+            "Proposed #{kind} #{id} (#{measures.join('; ')}) is part of #{label}, " \
+              'which is planned; BOSS leaves out only whole HVACSystems, so put proposed records in their own HVACSystem' \
+              "#{IN_PLACE_HINT if modified_in_place?(refs, id)}."
+          end
+        end
+      end
+    end
+
+    # Each measure element in refs that names id, as "AlternativeSystemReplacement in Measure-3".
+    def proposing_measures(refs, id)
+      refs.select { |ref| ref.attributes['IDref'] == id }.map do |ref|
+        "#{ref.name} in #{REXML::XPath.first(ref, "ancestor::*[local-name()='Measure'][1]")&.attributes&.[]('ID')}"
+      end.uniq
+    end
+
+    # Whether a ModifiedSystem in refs names id and an ExistingSystemAffected beside it names id too:
+    # the measure modifies the existing record in place instead of naming a separate modified record.
+    def modified_in_place?(refs, id)
+      refs.any? do |ref|
+        ref.name == 'ModifiedSystem' && ref.attributes['IDref'] == id &&
+          REXML::XPath.match(ref.parent, "*[local-name()='ExistingSystemAffected']/@IDref").any? { |attr| attr.value == id }
+      end
     end
 
     def planned?(id, include_system_ids, exclude_system_ids)
@@ -218,9 +273,8 @@ module BOSS
     def exclusion_reasons(id, hvac_systems, include_system_ids, exclude_system_ids)
       reasons = []
       if exclude_system_ids.include?(id)
-        refs = REXML::XPath.match(hvac_systems.document, self.class::PROPOSED_REFS_XPATH).select { |ref| ref.attributes['IDref'] == id }
-        measures = refs.map { |ref| "#{ref.name} in #{REXML::XPath.first(ref, "ancestor::*[local-name()='Measure'][1]")&.attributes&.[]('ID')}" }
-        reasons += measures.empty? ? ['in exclude_system_ids'] : measures.uniq
+        measures = proposing_measures(REXML::XPath.match(hvac_systems.document, self.class::PROPOSED_REFS_XPATH), id)
+        reasons += measures.empty? ? ['in exclude_system_ids'] : measures
       end
       reasons << 'not in include_system_ids' if !include_system_ids.nil? && !include_system_ids.include?(id)
       reasons.join('; ')
