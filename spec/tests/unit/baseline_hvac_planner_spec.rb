@@ -1094,6 +1094,144 @@ RSpec.describe BOSS::BaselineHvacPlanner do
       expect(described_class.proposed_system_ids(systems)).to eq(['Alt', 'Mod'])
       expect(systems.document.to_s).to eq(before)
     end
+
+    it 'returns HVACSystem IDs named as added systems' do
+      systems = systems_with_measures(<<~XML)
+        <auc:Measure ID="M1"><auc:TypeOfMeasure><auc:Additions><auc:Addition>
+          <auc:AlternativeSystemAdded IDref="Alt"/>
+        </auc:Addition></auc:Additions></auc:TypeOfMeasure></auc:Measure>
+      XML
+
+      expect(described_class.proposed_system_ids(systems)).to eq(['Alt'])
+    end
+  end
+
+  # A measure can name a Delivery or OtherHVACSystem as proposed, but the planner leaves out only whole
+  # HVACSystems, so a proposed record inside a planned HVACSystem falls back instead of being built.
+  describe 'proposed records' do
+    include ModeledBuildingPlanBuilder
+
+    erv_path = File.expand_path('../../files/v2.7.0/Example_ASHRAE_L2_Report_l200_erv.xml', __dir__)
+    erv_id = 'OtherHVACSystemType-45022180'
+    erv_system = 'HVACSystemType-45022100'
+    first_measure = 'MeasureType-45022280'
+    # Each proposed-system element with the TypeOfMeasure wrappers the schema puts around it.
+    wrappers = { 'AlternativeSystemReplacement' => ['Replacements', 'Replacement'],
+                 'ModifiedSystem' => ['ModificationRetrocommissions', 'ModificationRetrocommissioning'],
+                 'AlternativeSystemAdded' => ['Additions', 'Addition'] }
+
+    # Names id as proposed with element_name in the document's first Measure, or in a new Measure measure_id.
+    def propose(doc, element_name, id, wrappers, measure_id: nil)
+      measure = if measure_id
+                  find(doc, '//Measures').add_element(element("<Measure ID='#{measure_id}'/>"))
+                else
+                  find(doc, '//Measure')
+                end
+      parent = wrappers[element_name].reduce(measure.add_element(element('<TypeOfMeasure/>'))) do |el, name|
+        el.add_element(element("<#{name}/>"))
+      end
+      parent.add_element(element("<#{element_name} IDref='#{id}'/>"))
+      doc
+    end
+
+    # Plans as Boss.plan_baseline_hvac does, with the proposed systems excluded.
+    def plan_with_proposed(doc)
+      reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+      systems = reader.get_hvac_systems_xml
+      BOSS::BaselineHvacPlanner.new.plan(systems, reader.get_standard_template, building: reader.building_xml,
+                                                                                exclude_system_ids: described_class.proposed_system_ids(systems))
+    end
+
+    def read_doc(path) = REXML::Document.new(File.read(path), ignore_whitespace_nodes: :all)
+
+    wrappers.each_key do |name|
+      it "falls back instead of building recovery when a measure names the ERV OtherHVACSystem as proposed (#{name})" do
+        expect(plan_with_proposed(read_doc(erv_path)).steps.map { |step| step[:measure_dir_name] })
+          .to include('upgrade_hvac_exhaust_air_energy_or_heat_recovery')
+
+        plan = plan_with_proposed(propose(read_doc(erv_path), name, erv_id, wrappers))
+
+        expect(plan.status).to eq(:fallback)
+        expect(plan.steps).to eq([])
+        expect(plan.messages).to eq(["Proposed OtherHVACSystem #{erv_id} (#{name} in #{first_measure}) is part of HVACSystem " \
+                                     "#{erv_system}, which is planned; BOSS leaves out only whole HVACSystems, so put proposed " \
+                                     'records in their own HVACSystem.'])
+      end
+    end
+
+    it 'falls back when a measure names a Delivery inside a planned HVACSystem, listing every measure' do
+      doc = propose(read_doc(erv_path), 'ModifiedSystem', 'Delivery-45022120', wrappers)
+      propose(doc, 'AlternativeSystemReplacement', 'Delivery-45022120', wrappers, measure_id: 'Measure-2')
+      plan = plan_with_proposed(doc)
+
+      expect(plan.status).to eq(:fallback)
+      expect(plan.messages).to eq(["Proposed Delivery Delivery-45022120 (ModifiedSystem in #{first_measure}; " \
+                                   "AlternativeSystemReplacement in Measure-2) is part of HVACSystem #{erv_system}, which is " \
+                                   'planned; BOSS leaves out only whole HVACSystems, so put proposed records in their own HVACSystem.'])
+    end
+
+    it 'falls back with a hint when a measure modifies the ERV OtherHVACSystem in place' do
+      doc = propose(read_doc(erv_path), 'ModifiedSystem', erv_id, wrappers)
+      modified = find(doc, '//ModifiedSystem')
+      modified.parent.insert_before(modified, element("<ExistingSystemAffected IDref='#{erv_id}'/>"))
+      plan = plan_with_proposed(doc)
+
+      expect(plan.status).to eq(:fallback)
+      expect(plan.messages).to eq(["Proposed OtherHVACSystem #{erv_id} (ModifiedSystem in #{first_measure}) is part of HVACSystem " \
+                                   "#{erv_system}, which is planned; BOSS leaves out only whole HVACSystems, so put proposed " \
+                                   'records in their own HVACSystem; for a record modified in place (ExistingSystemAffected and ' \
+                                   'ModifiedSystem with the same ID), give the modified record its own ID as well.'])
+    end
+
+    it 'ignores proposed records in an HVACSystem that include_system_ids or exclude_system_ids leaves out' do
+      doc = propose(split_doas(load_fixture('l200_pthp_doas.xml')), 'AlternativeSystemAdded', 'OtherHVACSystem-1', wrappers,
+                    measure_id: 'Measure-DOAS')
+      reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+      systems = reader.get_hvac_systems_xml
+      [{ include_system_ids: ['HVACSystem-1'] }, { exclude_system_ids: ['HVACSystem-2'] }].each do |ids|
+        plan = described_class.new.plan(systems, reader.get_standard_template, building: reader.building_xml, **ids)
+
+        expect(plan.status).to eq(:topology), "#{ids}: #{plan.messages.join("\n")}"
+        expect(plan.steps.filter_map { |step| step[:arguments][:topology_measure] }).to eq(['hvac_pthp'])
+      end
+    end
+
+    # l200_pthp_doas.xml with the DOAS (Delivery-V, its placeholder sources and OtherHVACSystem-1) moved
+    # into its own HVACSystem-2, which links the same premises.
+    def split_doas(doc)
+      system = find(doc, '//HVACSystem')
+      doas = system.parent.add_element(element("<HVACSystem ID='HVACSystem-2'><HeatingAndCoolingSystems><HeatingSources/>" \
+                                               '<CoolingSources/><Deliveries/></HeatingAndCoolingSystems></HVACSystem>'))
+      { 'HeatingSources' => 'HeatingSource-V', 'CoolingSources' => 'CoolingSource-V', 'Deliveries' => 'Delivery-V' }.each do |list, id|
+        record = find_all(system, "HeatingAndCoolingSystems/#{list}/*").find { |el| el.attributes['ID'] == id }
+        find(doas, "HeatingAndCoolingSystems/#{list}").add_element(record)
+      end
+      doas.add_element(find(system, 'OtherHVACSystems'))
+      doas.add_element(find(system, 'LinkedPremises').deep_clone)
+      doc
+    end
+
+    it 'leaves out a DOAS HVACSystem named in AlternativeSystemAdded' do
+      plan = plan_with_proposed(split_doas(load_fixture('l200_pthp_doas.xml')))
+      expect(plan.status).to eq(:topology), plan.messages.join("\n")
+      expect(plan.steps.filter_map { |step| step[:arguments][:topology_measure] }).to eq(['hvac_pthp', 'hvac_doas'])
+
+      plan = plan_with_proposed(propose(split_doas(load_fixture('l200_pthp_doas.xml')), 'AlternativeSystemAdded', 'HVACSystem-2',
+                                        wrappers, measure_id: 'Measure-DOAS'))
+
+      expect(plan.status).to eq(:topology), plan.messages.join("\n")
+      expect(plan.steps.filter_map { |step| step[:arguments][:topology_measure] }).to eq(['hvac_pthp'])
+    end
+
+    it 'leaves out a proposed HVACSystem whose own OtherHVACSystem is also named as proposed' do
+      doc = propose(split_doas(load_fixture('l200_pthp_doas.xml')), 'AlternativeSystemAdded', 'HVACSystem-2', wrappers,
+                    measure_id: 'Measure-DOAS')
+      propose(doc, 'AlternativeSystemAdded', 'OtherHVACSystem-1', wrappers, measure_id: 'Measure-DOAS-2')
+      plan = plan_with_proposed(doc)
+
+      expect(plan.status).to eq(:topology), plan.messages.join("\n")
+      expect(plan.steps.filter_map { |step| step[:arguments][:topology_measure] }).to eq(['hvac_pthp'])
+    end
   end
 
   it 'plans the existing system when an unmappable proposed HVACSystem is excluded' do
@@ -1166,6 +1304,23 @@ RSpec.describe BOSS::BaselineHvacPlanner do
       plan = described_class.new.plan(systems, '90.1-2013', exclude_system_ids: described_class.proposed_system_ids(systems))
 
       expect(plan.messages).to eq(['No HVACSystem left to plan: HVACSystem-1 (AlternativeSystemReplacement in M-1).'])
+    end
+
+    it 'logs a proposed OtherHVACSystem in a planned HVACSystem at WARN in the excluding stage, and stops there' do
+      path = File.expand_path('../../files/v2.7.0/l200_hvac/l200_pthp_doas.xml', __dir__)
+      doc = REXML::Document.new(File.read(path), ignore_whitespace_nodes: :all)
+      systems = REXML::XPath.first(doc, "//*[local-name()='HVACSystems']")
+      measure = REXML::XPath.first(doc, "//*[local-name()='Measures']").add_element('Measure', 'ID' => 'M-DOAS')
+      addition = ['TypeOfMeasure', 'Additions', 'Addition'].reduce(measure) { |parent, name| parent.add_element(name) }
+      addition.add_element('AlternativeSystemAdded', 'IDref' => 'OtherHVACSystem-1')
+      plan = described_class.new.plan(systems, '90.1-2013', exclude_system_ids: described_class.proposed_system_ids(systems))
+
+      expect(plan.messages).to eq(['Proposed OtherHVACSystem OtherHVACSystem-1 (AlternativeSystemAdded in M-DOAS) is part of ' \
+                                   'HVACSystem HVACSystem-1, which is planned; BOSS leaves out only whole HVACSystems, so put ' \
+                                   'proposed records in their own HVACSystem.'])
+      stage = lines.index("I |\t- excluding proposed systems...")
+      expect(lines[stage + 1, 2]).to eq(["I |\t  none", "W |\t  #{plan.messages.first}"])
+      expect(lines).not_to include("I |\t- matching HVAC records...")
     end
 
     it 'labels an excluded HVACSystem without an ID' do
