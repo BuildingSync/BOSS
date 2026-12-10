@@ -164,10 +164,9 @@ module BOSS
       # Force ordering: local BOSS measures, extension-discovered (gems), then external repos.
       manager = ExternalMeasureRepoManager.new
       local_measure_dirs = manager.local_measure_directories
-      # Topology HVAC steps need buildingsync-measures-gem, which fallback baselines omit.
-      # Raise if a repo the OSW needs is not installed: the workflow would fail when it runs.
-      external_measure_dirs = manager.resolved_measure_directories(include_scenario_only: hvac_plan.topology?,
-                                                                   require_installed: true)
+      # Every baseline lists every external repo. Raise if one is not installed: a workflow whose
+      # measures are missing fails when it runs.
+      external_measure_dirs = manager.resolved_measure_directories(require_installed: true)
       discovered_measure_dirs = baseline_osw[:measure_paths] || []
 
       discovered_nonlocal_nonexternal = discovered_measure_dirs.reject do |path|

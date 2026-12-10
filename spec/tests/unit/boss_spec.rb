@@ -29,7 +29,7 @@ RSpec.describe BOSS::Boss do
       .and_return(openstudio_weather_file_path)
   end
 
-  def stub_measure_dirs(local:, external:, discovered:, scenario_only: [])
+  def stub_measure_dirs(local:, external:, discovered:)
     allow(OpenStudio::Extension).to receive(:configure_osw) do |osw|
       osw[:measure_paths] = discovered
     end
@@ -38,8 +38,6 @@ RSpec.describe BOSS::Boss do
     allow(BOSS::ExternalMeasureRepoManager).to receive(:new).and_return(fake_manager)
     allow(fake_manager).to receive(:local_measure_directories).and_return(local)
     allow(fake_manager).to receive(:resolved_measure_directories).and_return(external)
-    allow(fake_manager).to receive(:resolved_measure_directories)
-      .with(include_scenario_only: true, require_installed: true).and_return(external + scenario_only)
   end
 
   # A temporary measure root holding empty measure folders with the given names, so the
@@ -432,8 +430,8 @@ RSpec.describe BOSS::Boss do
     it 'writes a measure_repos failure report when a planned topology measure is not installed' do
       ptac_path = File.join(BOSS_SPEC_FILES_DIR, 'v2.7.0', 'l200_hvac', 'l200_ptac.xml')
       # The real verify_topology_measures check, on a measure root without hvac_ptac.
-      stub_measure_dirs(local: [LOCAL_MEASURES_DIR], external: [external_measure_dir], discovered: [gem_measure_dir],
-                        scenario_only: [fake_measure_root('apply_hvac_topology_to_zone_scope', 'apply_standard_hvac_sizing_and_efficiency')])
+      stub_measure_dirs(local: [LOCAL_MEASURES_DIR], external: [external_measure_dir, fake_measure_root('apply_hvac_topology_to_zone_scope', 'apply_standard_hvac_sizing_and_efficiency')],
+                        discovered: [gem_measure_dir])
       Dir.mktmpdir do |output_dir|
         stale_output(output_dir)
         report_path = File.join(output_dir, 'baseline', report_name)
@@ -509,10 +507,10 @@ RSpec.describe BOSS::Boss do
       expect(second[:file_paths]).not_to include('/mutated')
     end
 
-    it 'replaces create_typical HVAC with planned topology steps and adds gated topology measure paths' do
+    it 'replaces create_typical HVAC with planned topology steps and keeps the topology measure paths' do
       bsync_root = fake_measure_root('apply_hvac_topology_to_zone_scope', 'apply_standard_hvac_sizing_and_efficiency', 'hvac_ptac')
-      stub_measure_dirs(local: [LOCAL_MEASURES_DIR], external: [external_measure_dir], discovered: [gem_measure_dir],
-                        scenario_only: [bsync_root])
+      stub_measure_dirs(local: [LOCAL_MEASURES_DIR], external: [external_measure_dir, bsync_root],
+                        discovered: [gem_measure_dir])
       steps = [{ measure_dir_name: 'apply_hvac_topology_to_zone_scope', arguments: { topology_measure: 'hvac_ptac' } },
                { measure_dir_name: 'apply_standard_hvac_sizing_and_efficiency', arguments: {} }]
       plan = BOSS::BaselineHvacPlanner::Plan.new(status: :topology, steps: steps, messages: [])
@@ -530,8 +528,8 @@ RSpec.describe BOSS::Boss do
 
     it 'raises before writing when a planned topology measure is not in measure_paths' do
       bsync_root = fake_measure_root('apply_hvac_topology_to_zone_scope', 'apply_standard_hvac_sizing_and_efficiency')
-      stub_measure_dirs(local: [LOCAL_MEASURES_DIR], external: [external_measure_dir], discovered: [gem_measure_dir],
-                        scenario_only: [bsync_root])
+      stub_measure_dirs(local: [LOCAL_MEASURES_DIR], external: [external_measure_dir, bsync_root],
+                        discovered: [gem_measure_dir])
       steps = [{ measure_dir_name: 'apply_hvac_topology_to_zone_scope', arguments: { topology_measure: 'hvac_ptac' } },
                { measure_dir_name: 'apply_standard_hvac_sizing_and_efficiency', arguments: {} }]
       plan = BOSS::BaselineHvacPlanner::Plan.new(status: :topology, steps: steps, messages: [])
@@ -550,7 +548,6 @@ RSpec.describe BOSS::Boss do
               url: https://example.com/repo.git
               ref: main
               measure_roots: [lib/measures]
-              scenario_only: true
         YAML
         # The outer before block stubs .new; build a real manager on a manifest whose repo is not installed.
         allow(BOSS::ExternalMeasureRepoManager).to receive(:new).and_call_original
@@ -558,29 +555,27 @@ RSpec.describe BOSS::Boss do
         allow(BOSS::ExternalMeasureRepoManager).to receive(:new).and_return(manager)
         allow(OpenStudio::Extension).to receive(:configure_osw) { |osw| osw[:measure_paths] = [gem_measure_dir] }
 
-        # The small office level 2 example plans a topology baseline, so it needs the scenario_only repo.
-        expect { described_class.send(:build_baseline_osw, build_reader('example-smalloffice-level2.xml')) }
-          .to raise_error(BOSS::MeasureRepoError, /'topology_repo' is not installed .*rake measures:install_external/)
-        # A fallback baseline does not use the scenario_only repo.
-        expect { described_class.send(:build_baseline_osw, build_reader('all_measures_applied_example.xml')) }
-          .not_to raise_error
+        # Every baseline lists every repo in the manifest, on both HVAC paths.
+        ['example-smalloffice-level2.xml', 'all_measures_applied_example.xml'].each do |file|
+          expect { described_class.send(:build_baseline_osw, build_reader(file)) }
+            .to raise_error(BOSS::MeasureRepoError, /'topology_repo' is not installed .*rake measures:install_external/)
+        end
       end
     end
 
-    it 'keeps fallback measure paths free of gated topology repos' do
-      stub_measure_dirs(local: [LOCAL_MEASURES_DIR], external: [external_measure_dir], discovered: [gem_measure_dir],
-                        scenario_only: ['/bsync/measures'])
+    it 'lists every external repo in fallback measure paths' do
+      stub_measure_dirs(local: [LOCAL_MEASURES_DIR], external: [external_measure_dir, '/bsync/measures'], discovered: [gem_measure_dir])
 
       osw = described_class.send(:build_baseline_osw, build_reader('all_measures_applied_example.xml'))
       expect(osw[:steps]).to eq all_measures_steps
-      expect(osw[:measure_paths]).not_to include('/bsync/measures')
+      expect(osw[:measure_paths].last(2)).to eq [external_measure_dir, '/bsync/measures']
     end
 
     it 'builds a PSZ-HP topology baseline for the small office level 2 example' do
       bsync_root = fake_measure_root('apply_hvac_topology_to_zone_scope', 'apply_standard_hvac_sizing_and_efficiency',
                                      'hvac_packaged_rooftop_heat_pump')
-      stub_measure_dirs(local: [LOCAL_MEASURES_DIR], external: [external_measure_dir], discovered: [gem_measure_dir],
-                        scenario_only: [bsync_root])
+      stub_measure_dirs(local: [LOCAL_MEASURES_DIR], external: [external_measure_dir, bsync_root],
+                        discovered: [gem_measure_dir])
 
       osw = described_class.send(:build_baseline_osw, build_reader('example-smalloffice-level2.xml'))
       names = osw[:steps].map { |step| step[:measure_dir_name] }
@@ -631,8 +626,8 @@ RSpec.describe BOSS::Boss do
       reader = build_reader('Example_ASHRAE_L2_Report_l200_erv.xml')
       steps = described_class.send(:plan_baseline_hvac, reader).steps
       names = steps.flat_map { |step| [step[:measure_dir_name], step.dig(:arguments, :topology_measure)] }.compact
-      stub_measure_dirs(local: [LOCAL_MEASURES_DIR], external: [external_measure_dir], discovered: [gem_measure_dir],
-                        scenario_only: [fake_measure_root(*names)])
+      stub_measure_dirs(local: [LOCAL_MEASURES_DIR], external: [external_measure_dir, fake_measure_root(*names)],
+                        discovered: [gem_measure_dir])
       lines = logged_lines(reader)
 
       planning = index_of(lines, ' planning baseline HVAC ')

@@ -22,13 +22,13 @@ BuildingSync OpenStudio Simulator (BOSS) takes in BuildingSync files, creates Op
     bundle install
     ```
 
-4. Install external non-gem measure repositories declared in the shipped manifest. This step is required: writing a baseline OSW fails if a repository the OSW needs is not installed (comstock on both HVAC paths; buildingsync-measures-gem only for a detailed HVAC baseline), if an installed repository is not at the commit the manifest pins (checked when the `ref` is a full commit SHA), or if the installed buildingsync-measures-gem lacks a planned HVAC measure. Re-run it after changing a `ref` in the manifest, and after updating BOSS: while comstock is missing or not at the pinned commit, every write fails, L100 ones included.
+4. Install external non-gem measure repositories declared in the shipped manifest. This step is required: writing a baseline OSW fails if a repository in the manifest is not installed (comstock and buildingsync-measures-gem, on both HVAC paths), if an installed repository is not at the commit the manifest pins (checked when the `ref` is a full commit SHA), or if the installed buildingsync-measures-gem lacks a planned HVAC measure. Re-run it after changing a `ref` in the manifest, and after updating BOSS: while either repository is missing or not at its pinned commit, every write fails, L100 ones included.
 
     ```bash
     bundle exec rake measures:install_external
     ```
 
-5. (Optional) List resolved external measure roots (`scenario_only` repositories, such as buildingsync-measures-gem, are not listed).
+5. (Optional) List resolved external measure roots.
 
     ```bash
     bundle exec rake measures:list_external
@@ -38,7 +38,7 @@ The shipped manifest lives at [config/external_measure_repos.yml](config/externa
 
 - local measure roots: `lib/measures` (first in precedence)
 - external repository: comstock (`measures` and `resources/measures`), pinned to commit `393de7bf`; later revisions of its recovery measure require the `comstock-typical` gem, which BOSS does not bundle
-- external repository: [buildingsync-measures-gem](https://github.com/BuildingSync/buildingsync-measures-gem) (`lib/measures`), pinned to a commit on its `develop` branch until the gem has a release. It is marked `scenario_only` and is added to `measure_paths` only for baselines that use an HVAC topology. To develop against a local checkout, replace its `url`/`ref` with `local_path` in the manifest.
+- external repository: [buildingsync-measures-gem](https://github.com/BuildingSync/buildingsync-measures-gem) (`lib/measures`), pinned to a commit on its `develop` branch until the gem has a release. To develop against a local checkout, replace its `url`/`ref` with `local_path` in the manifest.
 
 Each `ref` can be a release tag, a full 40-character commit SHA, or a branch. Prefer a release tag, or a full commit SHA when no release exists; a branch can change between installs, so the same inputs can produce a different baseline. Short SHAs are rejected.
 
@@ -296,7 +296,7 @@ What each combination gives:
 | `--no-allow-approximations` | detailed HVAC if no policy record or approximation is needed, else `create_typical_building_from_model` HVAC | `create_typical_building_from_model` HVAC |
 | `--require-detailed hvac --no-allow-approximations` | detailed HVAC exactly as the mapping document and the measures-gem measure READMEs allow, with no approximation, else exit 1 | exit 1 |
 
-A missing measure repository that the baseline needs, or one not at its pinned commit, fails the write whatever the options (comstock on both HVAC paths, buildingsync-measures-gem for detailed HVAC; see install step 4).
+A missing measure repository that the baseline needs, or one not at its pinned commit, fails the write whatever the options (comstock and buildingsync-measures-gem, on both HVAC paths; see install step 4).
 
 Long options accept `-` or `_` (`--require-detailed` = `--require_detailed`), and every on/off flag also has a `--no-` form. An unknown option, a missing `-o`, or any other usage error exits with status 1.
 

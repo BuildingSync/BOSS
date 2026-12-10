@@ -111,7 +111,7 @@ RSpec.describe BOSS::HvacStepBuilder do
     end
 
     it 'lists the topology measures whose operation choices in the configured measure source are only create' do
-      dirs = BOSS::ExternalMeasureRepoManager.new.resolved_measure_directories(include_scenario_only: true)
+      dirs = BOSS::ExternalMeasureRepoManager.new.resolved_measure_directories
       xmls = dirs.flat_map { |dir| Dir.glob(File.join(dir, 'hvac_*', 'measure.xml')) }
       skip 'no hvac_* topology measures in the configured measure source' if xmls.empty?
 
@@ -124,7 +124,7 @@ RSpec.describe BOSS::HvacStepBuilder do
   end
 
   it 'matches the binding measure arguments in the configured measure source' do
-    dirs = BOSS::ExternalMeasureRepoManager.new.resolved_measure_directories(include_scenario_only: true)
+    dirs = BOSS::ExternalMeasureRepoManager.new.resolved_measure_directories
     xml_path = dirs.map { |dir| File.join(dir, described_class::BINDING_MEASURE, 'measure.xml') }.find { |p| File.file?(p) }
     skip 'apply_hvac_topology_to_zone_scope is not in the configured measure source' if xml_path.nil?
 

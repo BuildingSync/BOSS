@@ -22,12 +22,10 @@ local_measure_roots:
 # - local_path (instead of url/ref): existing local checkout, relative to this file.
 #   BOSS uses it in place and never runs Git against it; a missing path is an error.
 # - measure_roots: one or more paths inside the repo that contain measure directories
-# - scenario_only (optional, default false): when true, measure roots are added only to
-#   workflows that opt in (baseline/in.osw with a detailed HVAC topology); fallback
-#   baselines omit them, so they do not require this checkout
 #
 
-# The below measures are needed for the BOSS L200 workflow.
+# Every baseline OSW lists these repos (both HVAC paths), so writing any baseline needs them
+# installed at their pinned commits.
 repos:
   - name: comstock
     url: https://github.com/NatLabRockies/comstock.git
@@ -49,4 +47,3 @@ repos:
     ref: 02ac7fa98377b22473663a12f02f2fed26176538
     measure_roots:
       - lib/measures
-    scenario_only: true

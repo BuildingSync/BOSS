@@ -6,7 +6,7 @@ flowchart LR
   E --> F["5a. L200 OSW: add_hvac = false<br/>+ conditioning, ventilation, sizing steps<br/>→ recovery steps (if audited recovery)<br/><b>build the audited HVAC system</b>"]
   D -- "fallback, require_detailed hvac" --> X(["raise BaselineError<br/><b>stop; failed baseline_report.json, no in.osw</b>"])
   D -- "fallback to L100" --> G["5b. L100 OSW (generic HVAC workflow):<br/>add_hvac = true<br/>(reasons are in the planning block)<br/><b>fall back to L100 generic HVAC; the planning block says why</b>"]
-  F --> M{"Measure repos installed<br/>at the pinned commits?<br/>(comstock always;<br/>measures-gem for L200)"}
+  F --> M{"Measure repos installed<br/>at the pinned commits?<br/>(comstock and measures-gem,<br/>both paths; planned HVAC<br/>measures present for L200)"}
   G --> M
   M -- no --> X
   M -- yes --> W["6. Write baseline/in.osw and<br/>baseline/baseline_report.json<br/>(outcome written; hvac: status, steps, messages, notes)<br/><b>record the plan</b>"]

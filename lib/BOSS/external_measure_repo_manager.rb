@@ -48,22 +48,17 @@ module BOSS
         install_repo(repo_entry)
       end
 
-      resolved_measure_directories(include_scenario_only: true)
+      resolved_measure_directories
     end
 
-    # Repos marked scenario_only: true are omitted by default (fallback baselines) and are
-    # only returned when include_scenario_only is true (e.g. HVAC topology baselines).
-    #
     # With require_installed: true, a repo that is not installed, or a configured measure root
     # that is missing from it, raises MeasureRepoError instead of being skipped with a warning. Callers that
     # write workflows use this, because an OSW whose measures are missing fails when it runs.
-    def resolved_measure_directories(include_scenario_only: false, require_installed: false)
+    def resolved_measure_directories(require_installed: false)
       return [] if !manifest_exists?
 
       directories = []
       repo_entries.each do |repo_entry|
-        next if repo_entry['scenario_only'] && !include_scenario_only
-
         repo_root = repo_checkout_dir(repo_entry)
         if local_repo?(repo_entry) && !Dir.exist?(repo_root)
           raise MeasureRepoError, "Local measure repository '#{repo_entry['name']}' not found at #{repo_root}. " \
@@ -158,10 +153,6 @@ module BOSS
       if repo['ref'].to_s.match?(/\A\h{7,39}\z/)
         raise MeasureRepoError, "Repo '#{repo['name']}' ref '#{repo['ref']}' looks like a short commit SHA; " \
                                 "use the full 40-character SHA in #{@manifest_path}"
-      end
-
-      if repo.key?('scenario_only') && ![true, false].include?(repo['scenario_only'])
-        raise MeasureRepoError, "Repo '#{repo['name']}' scenario_only must be true or false"
       end
 
       repo
