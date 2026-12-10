@@ -38,7 +38,7 @@ The shipped manifest lives at [config/external_measure_repos.yml](config/externa
 
 - local measure roots: `lib/measures` (first in precedence)
 - external repository: comstock (`measures` and `resources/measures`), pinned to commit `393de7bf`; later revisions of its recovery measure require the `comstock-typical` gem, which BOSS does not bundle
-- external repository: [buildingsync-measures-gem](https://github.com/BuildingSync/buildingsync-measures-gem) (`lib/measures`), pinned to a commit on the `add-hvac_heating_with_terminal_cooling-measure` branch until the gem has a release. It is marked `scenario_only` and is added to `measure_paths` only for baselines that use an HVAC topology. To develop against a local checkout, replace its `url`/`ref` with `local_path` in the manifest.
+- external repository: [buildingsync-measures-gem](https://github.com/BuildingSync/buildingsync-measures-gem) (`lib/measures`), pinned to a commit on its `develop` branch until the gem has a release. It is marked `scenario_only` and is added to `measure_paths` only for baselines that use an HVAC topology. To develop against a local checkout, replace its `url`/`ref` with `local_path` in the manifest.
 
 Each `ref` can be a release tag, a full 40-character commit SHA, or a branch. Prefer a release tag, or a full commit SHA when no release exists; a branch can change between installs, so the same inputs can produce a different baseline. Short SHAs are rejected.
 
