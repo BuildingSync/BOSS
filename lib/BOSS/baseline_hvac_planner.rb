@@ -33,7 +33,7 @@ module BOSS
   #   recovery steps); :fallback carries the reasons. Both carry the notes.
   # Called by: Boss.plan_baseline_hvac (boss.rb), which also calls proposed_system_ids. Boss puts the
   #   steps in the baseline OSW and writes the plan under hvac in baseline/baseline_report.json.
-  # Flowchart: docs/L200-baseline-HVAC-flowcharts/l200_flow_2_planner.mmd.
+  # Flowchart (overview): docs/L200-baseline-HVAC-flowcharts/l200_flow_0_overview.mmd.
   #
   # Every step-builder step resolves to all model zones, so a topology plan allows one
   # conditioning configuration plus, only when it builds no air loop (Result#air_loop nil), one

@@ -19,7 +19,7 @@ module BOSS
   #   carries the reason, and the planner then falls back.
   # Called by: BaselineHvacPlanner#plan only, once per conditioning or ventilation configuration.
   #   It does not log; the planner reports what it returns.
-  # Flowchart: docs/L200-baseline-HVAC-flowcharts/l200_flow_3_step_builder.mmd.
+  # Flowchart (overview): docs/L200-baseline-HVAC-flowcharts/l200_flow_0_overview.mmd.
   #
   # BOSS baseline geometry is generated (create_bar_from_building_type_ratios), so model zones
   # have no BuildingSync IDs. Whole-building premises resolve to every model zone at run time
