@@ -8,10 +8,32 @@ require 'openstudio/extension'
 require 'BOSS/boss_logger'
 
 class OSWArgPopulator
+  # Inserts a deep copy of step before the first before_measure step, or appends it.
+  # Returns the inserted step.
+  def self.append_step(osw, step, before_measure: nil)
+    new_step = Marshal.load(Marshal.dump(step))
+    new_step[:arguments] ||= {}
+    steps = osw[:steps]
+    index = before_measure && steps.index { |existing| existing[:measure_dir_name] == before_measure }
+    steps.insert(index || steps.length, new_step)
+    new_step
+  end
+
+  # Sets one argument on this step only. set_measure_argument updates every step with the
+  # same measure_dir_name, so it is given a one-step workflow.
+  def self.set_step_argument(step, name, value)
+    OpenStudio::Extension.set_measure_argument({ steps: [step] }, step[:measure_dir_name], name, value)
+    step
+  end
+
+  def self.step_argument_setter(osw, measure_dir_name)
+    step = append_step(osw, { measure_dir_name:, arguments: {} })
+    ->(key, value) { set_step_argument(step, key, value) }
+  end
+
   def self.populate_set_run_period_args(osw, bsync_reader)
     BOSS.BOSS_logger.info("+++++++++++++++++++++++++++ populating measure set_run_period +++++++++++++++++++++++")
-    osw[:steps].append({"measure_dir_name": "set_run_period", "arguments": {}})
-    set_measure_argument = lambda {| key, value | OpenStudio::Extension.set_measure_argument(osw, "set_run_period", key, value) }
+    set_measure_argument = step_argument_setter(osw, "set_run_period")
 
     # Add args
     # -  __SKIP__
@@ -35,8 +57,7 @@ class OSWArgPopulator
 
   def self.populate_change_building_location_args(osw, bsync_reader)
     BOSS.BOSS_logger.info("+++++++++++++++++++++ populating measure ChangeBuildingLocation +++++++++++++++++++++")
-    osw[:steps].append({"measure_dir_name": "ChangeBuildingLocation", "arguments": {}})
-    set_measure_argument = lambda {| key, value | OpenStudio::Extension.set_measure_argument(osw, "ChangeBuildingLocation", key, value) }
+    set_measure_argument = step_argument_setter(osw, "ChangeBuildingLocation")
 
     # -  __SKIP__
     set_measure_argument.call("__SKIP__", false)
@@ -57,8 +78,7 @@ class OSWArgPopulator
 
   def self.populate_create_bar_from_building_type_ratios_args(osw, bsync_reader)
     BOSS.BOSS_logger.info("++++ populating measure create_bar_from_building_type_ratios ++++++++++++++")
-    osw[:steps].append({"measure_dir_name": "create_bar_from_building_type_ratios", "arguments": {}})
-    set_measure_argument = lambda {| key, value | OpenStudio::Extension.set_measure_argument(osw, "create_bar_from_building_type_ratios", key, value) }
+    set_measure_argument = step_argument_setter(osw, "create_bar_from_building_type_ratios")
 
 
 
@@ -125,10 +145,10 @@ class OSWArgPopulator
     BOSS.BOSS_logger.info("")
   end
 
-  def self.populate_create_typical_building_from_model_args(osw, bsync_reader)
+  # add_hvac_reason, when given, follows add_hvac's value in the log (why it has that value).
+  def self.populate_create_typical_building_from_model_args(osw, bsync_reader, add_hvac: true, add_hvac_reason: nil)
     BOSS.BOSS_logger.info("+++++ populating measure create_typical_building_from_model +++++++++++++++")
-    osw[:steps].append({"measure_dir_name": "create_typical_building_from_model", "arguments": {}})
-    set_measure_argument = lambda {| key, value | OpenStudio::Extension.set_measure_argument(osw, "create_typical_building_from_model", key, value) }
+    set_measure_argument = step_argument_setter(osw, "create_typical_building_from_model")
 
     # Add args
     # -  __SKIP__
@@ -139,9 +159,16 @@ class OSWArgPopulator
     BOSS.BOSS_logger.info("|\t  set to #{template}")
     set_measure_argument.call("template", template)
     # system_type
+    # create_typical ignores system_type when add_hvac is false (the L200 topology path), so the
+    # file's principal type is not read there.
     BOSS.BOSS_logger.info("|\t- setting arg 'system_type'...")
-    system_type = bsync_reader.get_principal_HVAC_system_type || "Inferred"
-    BOSS.BOSS_logger.info("|\t  set to #{system_type}")
+    if add_hvac
+      system_type = bsync_reader.get_principal_HVAC_system_type || "Inferred"
+      BOSS.BOSS_logger.info("|\t  set to #{system_type}")
+    else
+      system_type = 'Inferred'
+      BOSS.BOSS_logger.info("|\t  add_hvac is false, so defaults to '#{system_type}'")
+    end
     set_measure_argument.call("system_type", system_type)
     # hvac_delivery_type
     # htg_src
@@ -164,8 +191,8 @@ class OSWArgPopulator
     # add_thermostat
     # add_hvac
     BOSS.BOSS_logger.info("|\t- setting arg 'add_hvac'...")
-    BOSS.BOSS_logger.info("|\t  defaults to 'true'")
-    set_measure_argument.call("add_hvac", true)
+    BOSS.BOSS_logger.info("|\t  set to '#{add_hvac}'#{" (#{add_hvac_reason})" if add_hvac_reason}")
+    set_measure_argument.call("add_hvac", add_hvac)
     # add_refrigeration
     # modify_wkdy_op_hrs
     # wkdy_op_hrs_start_time
@@ -187,8 +214,7 @@ class OSWArgPopulator
 
   def self.populate_set_lighting_loads_by_LPD_args(osw, bsync_reader)
     BOSS.BOSS_logger.info("++++++++++++++++++++++ populating measure SetLightingLoadsByLPD ++++++++++++++++++++")
-    osw[:steps].append({"measure_dir_name": "SetLightingLoadsByLPD", "arguments": {}})
-    set_measure_argument = lambda {| key, value | OpenStudio::Extension.set_measure_argument(osw, "SetLightingLoadsByLPD", key, value) }
+    set_measure_argument = step_argument_setter(osw, "SetLightingLoadsByLPD")
 
     # skip if no total_installed_power or no usable floor area
     BOSS.BOSS_logger.info("|\t- gathering measure requirements...")
@@ -234,8 +260,7 @@ class OSWArgPopulator
 
   def self.populate_set_electric_equipment_loads_by_epd_args(osw, bsync_reader)
     BOSS.BOSS_logger.info("+++++ populating measure set_electric_equipment_loads_by_epd ++++++++++++++")
-    osw[:steps].append({"measure_dir_name": "set_electric_equipment_loads_by_epd", "arguments": {}})
-    set_measure_argument = lambda {| key, value | OpenStudio::Extension.set_measure_argument(osw, "set_electric_equipment_loads_by_epd", key, value) }
+    set_measure_argument = step_argument_setter(osw, "set_electric_equipment_loads_by_epd")
 
     # skip if no plug load density
     BOSS.BOSS_logger.info("|\t- gathering measure requirements...")
@@ -282,12 +307,18 @@ class OSWArgPopulator
   end
 
   def self.populate_replace_baseline_windows_args(osw, bsync_reader)
-    osw[:steps].append({"measure_dir_name": "replace_baseline_windows", "arguments": {}})
-    set_measure_argument = lambda {| key, value | OpenStudio::Extension.set_measure_argument(osw, "replace_baseline_windows", key, value) }
+    BOSS.BOSS_logger.info(BOSS.banner('populating measure replace_baseline_windows'))
+    set_measure_argument = step_argument_setter(osw, "replace_baseline_windows")
 
     # skip if no window_data
+    BOSS.BOSS_logger.info("|\t- gathering measure requirements...")
+    BOSS.BOSS_logger.info("|\t|\t- getting window data...")
     window_data = bsync_reader.get_window_data
     if window_data.nil?
+      BOSS.BOSS_logger.info("|\t|\t  window data: none usable")
+      BOSS.BOSS_logger.info("|\t  measure requirements unmet. Skippping.")
+      BOSS.BOSS_logger.info('+++++++++++++++++++++++++++++++++++ skipped. ++++++++++++++++++++++++++++++++++++++++')
+      BOSS.BOSS_logger.info('')
       set_measure_argument.call("__SKIP__", true)
       return
     end
@@ -296,17 +327,42 @@ class OSWArgPopulator
     # Add args
     # -  __SKIP__
     set_measure_argument.call("__SKIP__", false)
+    BOSS.BOSS_logger.info("|\t- setting arg 'window_pane_type'...")
+    BOSS.BOSS_logger.info("|\t  set to #{window_pane_type}")
     set_measure_argument.call("window_pane_type", window_pane_type)
+    BOSS.BOSS_logger.info("|\t- setting arg 'u_value_ip'...")
+    BOSS.BOSS_logger.info("|\t  set to #{fenestration_u_factor}")
     set_measure_argument.call("u_value_ip", fenestration_u_factor)
+    BOSS.BOSS_logger.info("|\t- setting arg 'shgc'...")
+    BOSS.BOSS_logger.info("|\t  set to #{solar_heat_gain_coefficient}")
     set_measure_argument.call("shgc", solar_heat_gain_coefficient)
+    BOSS.BOSS_logger.info("|\t- setting arg 'vlt'...")
+    BOSS.BOSS_logger.info("|\t  set to #{visible_transmittance}")
     set_measure_argument.call("vlt", visible_transmittance)
 
+    BOSS.BOSS_logger.info('++++++++++++++++++++++++++++++++++ populated. +++++++++++++++++++++++++++++++++++++++')
+    BOSS.BOSS_logger.info('')
+  end
+
+  # Appends one step of a :topology baseline HVAC plan (BaselineHvacPlanner) and logs it like the
+  # other populate blocks. The banner names the topology measure an apply_hvac_topology_to_zone_scope
+  # step calls.
+  def self.populate_planned_hvac_step(osw, step)
+    topology_measure = step.dig(:arguments, :topology_measure)
+    name = [step[:measure_dir_name], ("(#{topology_measure})" if topology_measure)].compact.join(' ')
+    BOSS.BOSS_logger.info(BOSS.banner("populating measure #{name}"))
+    append_step(osw, step)
+    (step[:arguments] || {}).each do |key, value|
+      BOSS.BOSS_logger.info("|\t- setting arg '#{key}'...")
+      BOSS.BOSS_logger.info("|\t  set to #{value}")
+    end
+    BOSS.BOSS_logger.info('++++++++++++++++++++++++++++++++++ populated. +++++++++++++++++++++++++++++++++++++++')
+    BOSS.BOSS_logger.info('')
   end
 
   def self.populate_openstudio_results_args(osw, bsync_reader)
     BOSS.BOSS_logger.info("+++++++++++++++++++++++++ populating measure openstudio_results +++++++++++++++++++++")
-    osw[:steps].append({"measure_dir_name": "openstudio_results", "arguments": {}})
-    set_measure_argument = lambda {| key, value | OpenStudio::Extension.set_measure_argument(osw, "openstudio_results", key, value) }
+    set_measure_argument = step_argument_setter(osw, "openstudio_results")
 
     # Add args
     # -  __SKIP__

@@ -328,6 +328,71 @@ RSpec.describe 'BuildingSyncReader' do
   end
 
   describe 'get_principal_HVAC_system_type should' do
+    def principal_type(*types)
+      systems = types.each_with_index.map do |type, i|
+        principal = type ? "<PrincipalHVACSystemType>#{type}</PrincipalHVACSystemType>" : ''
+        "<HVACSystem ID=\"HVACSystem-#{i + 1}\">#{principal}</HVACSystem>"
+      end
+      doc = REXML::Document.new wrap_in_systems("<HVACSystems>#{systems.join}</HVACSystems>")
+      BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).get_principal_HVAC_system_type
+    end
+
+    it 'map the first principal type' do
+      expect(principal_type(nil, 'Packaged Terminal Heat Pump', 'Packaged Rooftop Air Conditioner')).to eq 'PTHP'
+    end
+
+    it 'skip types that have no system_type choice, such as a DOAS listed first' do
+      expect(principal_type('Dedicated Outdoor Air System', 'Packaged Terminal Heat Pump')).to eq 'PTHP'
+      expect(principal_type('Ventilation Only', 'Chilled Beam', 'Other', 'Warm Air Furnace')).to eq 'Forced air furnace'
+      expect(principal_type('Not a BuildingSync type', 'VRF Terminal Unit')).to eq 'VRF'
+    end
+
+    it 'return nil when no type has a system_type choice' do
+      expect(principal_type('Dedicated Outdoor Air System')).to be_nil
+      expect(principal_type(nil)).to be_nil
+      expect(principal_type).to be_nil
+    end
+  end
+
+  describe 'get_hvac_systems_xml should' do
+    def reader_for(file_name)
+      path = File.expand_path("../../files/v2.7.0/#{file_name}", __dir__)
+      doc = REXML::Document.new(File.read(path), ignore_whitespace_nodes: :all)
+      BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+    end
+
+    it 'return the facility HVACSystems element' do
+      hvac_systems = reader_for('example-smalloffice-level2.xml').get_hvac_systems_xml
+      expect(hvac_systems.name).to eq 'HVACSystems'
+      expect(hvac_systems.elements.to_a.map(&:name).uniq).to eq ['HVACSystem']
+    end
+
+    it 'return nil when the facility has no HVACSystems' do
+      reader = BOSS::BuildingSyncReader.new(REXML::Document.new(wrap_in_site('')), nil, ASHRAE90_1)
+      expect(reader.get_hvac_systems_xml).to be_nil
+    end
+  end
+
+  describe 'building_xml should' do
+    def parse(path) = REXML::Document.new(File.read(path), ignore_whitespace_nodes: :all)
+
+    it 'return the first Building element' do
+      doc = parse(File.expand_path('../../files/v2.7.0/example-smalloffice-level2.xml', __dir__))
+      reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+      expect(reader.building_xml).to equal REXML::XPath.first(doc, "//*[local-name()='Building']")
+    end
+
+    it 'agree with PremisesScope.modeled_building on every v2.7.0 example' do
+      require 'BOSS/premises_scope'
+      paths = Dir.glob(File.expand_path('../../files/v2.7.0/**/*.xml', __dir__)).sort
+                 .reject { |path| File.basename(path) == 'Example - Invalid Schema.xml' }
+      expect(paths).not_to be_empty
+      disagreeing = paths.reject do |path|
+        doc = parse(path)
+        BOSS::PremisesScope.modeled_building(doc)&.element.equal?(BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).building_xml)
+      end
+      expect(disagreeing).to eq []
+    end
   end
 
   describe 'get_total_installed_power should' do
