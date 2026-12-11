@@ -8,6 +8,7 @@
 require 'fileutils'
 require 'open3'
 require 'yaml'
+require 'BOSS/baseline_error'
 
 module BOSS
   # Manages non-gem measure repositories declared in a manifest file.
@@ -50,13 +51,26 @@ module BOSS
       resolved_measure_directories
     end
 
-    def resolved_measure_directories
+    # With require_installed: true, a repo that is not installed, or a configured measure root
+    # that is missing from it, raises MeasureRepoError instead of being skipped with a warning. Callers that
+    # write workflows use this, because an OSW whose measures are missing fails when it runs.
+    def resolved_measure_directories(require_installed: false)
       return [] if !manifest_exists?
 
       directories = []
       repo_entries.each do |repo_entry|
         repo_root = repo_checkout_dir(repo_entry)
+        if local_repo?(repo_entry) && !Dir.exist?(repo_root)
+          raise MeasureRepoError, "Local measure repository '#{repo_entry['name']}' not found at #{repo_root}. " \
+                                  "Check out the repository there or update local_path in #{@manifest_path}."
+        end
+
         if !Dir.exist?(repo_root)
+          if require_installed
+            raise MeasureRepoError, "External measure repository '#{repo_entry['name']}' is not installed at #{repo_root}. " \
+                                    'Run `bundle exec rake measures:install_external` before writing an OSW.'
+          end
+
           message = "Repository '#{repo_entry['name']}' is not installed at #{repo_root}. Run rake measures:install_external."
           if defined?(OpenStudio) && OpenStudio.respond_to?(:logFree)
             OpenStudio.logFree(OpenStudio::Warn, 'BOSS.ExternalMeasureRepoManager.resolved_measure_directories', message)
@@ -66,12 +80,18 @@ module BOSS
           next
         end
 
+        verify_pinned_commit(repo_entry, repo_root) if require_installed
+
         repo_entry['measure_roots'].each do |root_rel_path|
           root_abs_path = File.expand_path(File.join(repo_root, root_rel_path))
           if Dir.exist?(root_abs_path)
             directories << root_abs_path
           else
             message = "Configured measure root '#{root_rel_path}' does not exist for repository '#{repo_entry['name']}' (#{root_abs_path})."
+            if require_installed
+              raise MeasureRepoError, "#{message} Run `bundle exec rake measures:install_external`, or fix measure_roots in #{@manifest_path}."
+            end
+
             if defined?(OpenStudio) && OpenStudio.respond_to?(:logFree)
               OpenStudio.logFree(OpenStudio::Warn, 'BOSS.ExternalMeasureRepoManager.resolved_measure_directories', message)
             else
@@ -98,7 +118,7 @@ module BOSS
 
       repos = manifest.is_a?(Hash) ? manifest['repos'] : nil
       return [] if repos.nil?
-      raise StandardError, "Expected 'repos' array in #{@manifest_path}" if !repos.is_a?(Array)
+      raise MeasureRepoError, "Expected 'repos' array in #{@manifest_path}" if !repos.is_a?(Array)
 
       repos.map do |repo|
         validate_repo_entry(repo)
@@ -107,27 +127,48 @@ module BOSS
 
     def validate_repo_entry(repo)
       if !repo.is_a?(Hash)
-        raise StandardError, "Each repo entry in #{@manifest_path} must be a map"
+        raise MeasureRepoError, "Each repo entry in #{@manifest_path} must be a map"
       end
 
-      required = %w[name url ref measure_roots]
+      required = repo.key?('local_path') ? %w[name local_path measure_roots] : %w[name url ref measure_roots]
       missing = required.select { |key| repo[key].nil? || repo[key].to_s.empty? }
       if !missing.empty?
-        raise StandardError, "Repo entry is missing required keys #{missing.join(', ')} in #{@manifest_path}"
+        raise MeasureRepoError, "Repo entry is missing required keys #{missing.join(', ')} in #{@manifest_path}"
       end
 
       # Prevent path traversal / unexpected nesting in checkout dir.
       if !repo['name'].to_s.match?(/\A[\w.-]+\z/)
-        raise StandardError, "Repo name '#{repo['name']}' must match /\\A[\\w.-]+\\z/ in #{@manifest_path}"
+        raise MeasureRepoError, "Repo name '#{repo['name']}' must match /\\A[\\w.-]+\\z/ in #{@manifest_path}"
       end
 
       if !repo['measure_roots'].is_a?(Array) || repo['measure_roots'].empty?
-        raise StandardError, "Repo '#{repo['name']}' must define a non-empty measure_roots array"
+        raise MeasureRepoError, "Repo '#{repo['name']}' must define a non-empty measure_roots array"
       end
+
+      if repo.key?('local_path') && (repo.key?('url') || repo.key?('ref'))
+        raise MeasureRepoError, "Repo '#{repo['name']}' must use either local_path or url/ref, not both"
+      end
+
+      # `git fetch origin <ref>` accepts tags, branches and full commit SHAs, but not short SHAs.
+      if repo['ref'].to_s.match?(/\A\h{7,39}\z/)
+        raise MeasureRepoError, "Repo '#{repo['name']}' ref '#{repo['ref']}' looks like a short commit SHA; " \
+                                "use the full 40-character SHA in #{@manifest_path}"
+      end
+
       repo
     end
 
+    # Local checkouts are used in place; BOSS never runs Git against them.
     def install_repo(repo_entry)
+      if local_repo?(repo_entry)
+        repo_dir = repo_checkout_dir(repo_entry)
+        if !Dir.exist?(repo_dir)
+          raise StandardError, "Local measure repository '#{repo_entry['name']}' not found at #{repo_dir}. " \
+                               "Check out the repository there or update local_path in #{@manifest_path}."
+        end
+        return
+      end
+
       repo_dir = repo_checkout_dir(repo_entry)
       measure_roots = repo_entry['measure_roots']
 
@@ -144,7 +185,30 @@ module BOSS
       run_git(%W[-C #{repo_dir} checkout --force FETCH_HEAD])
     end
 
+    def local_repo?(repo_entry)
+      repo_entry.key?('local_path')
+    end
+
+    # After a manifest ref bump, an old vendor checkout would otherwise be used silently.
+    # Only full-SHA refs can be checked offline; tags and branches are not compared.
+    def verify_pinned_commit(repo_entry, repo_root)
+      return if local_repo?(repo_entry)
+      return if !repo_entry['ref'].to_s.match?(/\A\h{40}\z/)
+      return if !Dir.exist?(File.join(repo_root, '.git'))
+
+      stdout, _stderr, status = Open3.capture3('git', '-C', repo_root, 'rev-parse', 'HEAD')
+      return if !status.success?
+
+      installed = stdout.strip
+      return if installed.casecmp?(repo_entry['ref'])
+
+      raise MeasureRepoError, "External measure repository '#{repo_entry['name']}' is installed at #{installed}, " \
+                              "but #{@manifest_path} pins #{repo_entry['ref']}. Run `bundle exec rake measures:install_external`."
+    end
+
     def repo_checkout_dir(repo_entry)
+      return File.expand_path(repo_entry['local_path'], File.dirname(File.expand_path(@manifest_path))) if local_repo?(repo_entry)
+
       File.join(@install_dir, repo_entry['name'])
     end
 

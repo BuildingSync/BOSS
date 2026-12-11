@@ -25,20 +25,27 @@ jobs:
     env:
       LANG: C.UTF-8
       LC_ALL: C.UTF-8
+    defaults:
+      run:
+        working-directory: BOSS
     steps:
     - name: Checkout Code
       uses: actions/checkout@v4
+      with:
+        path: BOSS
     - name: Cache gems
       uses: actions/cache@v4
       with:
         path: .bundle/install
-        key: gems-${{ runner.os }}-os3.10.0-${{ hashFiles('Gemfile.lock', '*.gemspec') }}
+        key: gems-${{ runner.os }}-os3.10.0-${{ hashFiles('BOSS/Gemfile.lock', 'BOSS/*.gemspec') }}
     - name: Setup
       run: |
-        git config --global --add safe.directory "$GITHUB_WORKSPACE"
+        git config --global --add safe.directory '*'
         gem install bundler -v 2.4.10
         bundle config set --local path "$GITHUB_WORKSPACE/.bundle/install"
+        bundle config set --local frozen true
         bundle install
+        bundle exec rake measures:install_external
     - name: Run Unit Tests
       run: bundle exec rspec spec/tests/unit --profile 10
 
@@ -90,24 +97,30 @@ jobs:
       LC_ALL: C.UTF-8
       BOSS_SHARD: ${{ matrix.shard }}
       BOSS_SHARDS: '4'
+    defaults:
+      run:
+        working-directory: BOSS
     steps:
     - name: Checkout Code
       uses: actions/checkout@v4
+      with:
+        path: BOSS
     - name: Cache gems
       uses: actions/cache@v4
       with:
         path: .bundle/install
-        key: gems-${{ runner.os }}-os3.10.0-${{ hashFiles('Gemfile.lock', '*.gemspec') }}
+        key: gems-${{ runner.os }}-os3.10.0-${{ hashFiles('BOSS/Gemfile.lock', 'BOSS/*.gemspec') }}
     - name: Cache external measures
       uses: actions/cache@v4
       with:
-        path: vendor/external_measures
-        key: ext-measures-${{ hashFiles('config/external_measure_repos.yml') }}
+        path: BOSS/vendor/external_measures
+        key: ext-measures-${{ hashFiles('BOSS/config/external_measure_repos.yml') }}
     - name: Setup
       run: |
         git config --global --add safe.directory '*'
         gem install bundler -v 2.4.10
         bundle config set --local path "$GITHUB_WORKSPACE/.bundle/install"
+        bundle config set --local frozen true
         bundle install
         bundle exec rake measures:install_external
     - name: Run Integration Tests
@@ -117,4 +130,4 @@ jobs:
       uses: actions/upload-artifact@v4
       with:
         name: integration-output-shard-${{ matrix.shard }}
-        path: spec/output
+        path: BOSS/spec/output
