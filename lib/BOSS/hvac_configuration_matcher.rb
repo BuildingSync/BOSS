@@ -1427,7 +1427,7 @@ module BOSS
     # source) is an unmapped property the topology match does not transfer.
     # @return [Symbol, nil] :none, :untyped, :unknown, or nil when the record is not a
     #   MechanicalVentilation-only record with one of those types
-    def _row89_type(other)
+    def _untyped_ventilation_type(other)
       type_node = Context.nodes(other, 'OtherHVACType').first
       return nil if type_node.nil? || type_node.elements.to_a.map(&:name) != ['MechanicalVentilation']
 
@@ -1636,7 +1636,7 @@ module BOSS
     # TODO: when those become non-blocking notes, apply the same rule to them too.
     def _consumes_deliveries?(sys, other, index)
       return false if _recovery?(sys, other, index) || _integrated?(other)
-      return true if _row89_type(other).nil?
+      return true if _untyped_ventilation_type(other).nil?
 
       ids = Context.nodes(other, 'LinkedDeliveryIDs/LinkedDeliveryID').map { |l| l.attributes['IDref'] }
       !ids.empty? && ids.all? do |id|
@@ -1807,8 +1807,8 @@ module BOSS
 
       return _select_integrated(sys_id, other, ids, premises, linked_ids, index, ventilation_type) if _integrated?(other)
 
-      row89 = _row89_type(other)
-      return _select_row89(sys, other, ids, premises, linked_ids, index, ventilation_links, row89) if row89
+      untyped_type = _untyped_ventilation_type(other)
+      return _select_untyped_ventilation(sys, other, ids, premises, linked_ids, index, ventilation_links, untyped_type) if untyped_type
 
       if ventilation_type.nil?
         return _result(:missing_input, sys_id, ids, premises, nil,
@@ -1901,7 +1901,7 @@ module BOSS
     # and does not block the conditioning match. None on deliveries that are all explicitly
     # unconditioned is explicit no HVAC, which blocks, because the whole-building
     # HVAC steps would condition those zones.
-    def _select_row89(sys, other, ids, premises, linked_ids, index, ventilation_links, row89)
+    def _select_untyped_ventilation(sys, other, ids, premises, linked_ids, index, ventilation_links, untyped_type)
       sys_id = sys.attributes['ID']
       return _result(:missing_input, sys_id, ids, premises, nil, ['Missing LinkedDeliveryIDs.']) if linked_ids.empty?
 
@@ -1921,7 +1921,7 @@ module BOSS
 
       explicit = contexts.select { |x| _explicit_no_hvac?(x) }
       if explicit.length == contexts.length
-        if row89 == :none
+        if untyped_type == :none
           return _result(:no_hvac, sys_id, ids, premises, nil,
                          ["Deliveries #{linked_ids.join(', ')} are explicitly unconditioned (NoHeating, NoCooling, " \
                           'no DeliveryType), but the baseline HVAC steps apply to all model zones and would condition them.'],
@@ -1947,7 +1947,7 @@ module BOSS
 
       suffix = _ignored_suffix(other)
       selected = 'the linked deliveries are selected as conditioning deliveries.'
-      case row89
+      case untyped_type
       when :none
         _result(:no_hvac, sys_id, ids, premises, nil,
                 ["VentilationType None names no ventilation equipment; #{selected}#{suffix}"],
