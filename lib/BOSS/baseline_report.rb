@@ -18,7 +18,7 @@ module BOSS
   # Keys: report_version; outcome ('written' or 'failed'); failure {stage, message}, only when
   # failed; input {path, sha256}; settings {standard_version, template (when known), epw_path,
   # require_detailed, allow_approximations}; hvac {status, steps, messages, notes}, whenever
-  # planning ran. D5's per-part "components" key will go after hvac.
+  # planning ran. A per-part "components" key will go after hvac.
   module BaselineReport
     FILE_NAME = 'baseline_report.json'
     VERSION = 1

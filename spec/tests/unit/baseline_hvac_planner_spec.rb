@@ -452,7 +452,7 @@ RSpec.describe BOSS::BaselineHvacPlanner do
     end
   end
 
-  # Premises that name anything other than the modeled building fall back before binding (item 3).
+  # Premises that name anything other than the modeled building fall back before binding.
   describe 'modeled building: fallback' do
     include ModeledBuildingPlanBuilder
 

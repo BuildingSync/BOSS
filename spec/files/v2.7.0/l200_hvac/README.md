@@ -50,11 +50,9 @@ ruby spec/files/v2.7.0/l200_hvac/generate.rb
 After adding an example, consider adding it to `topology_configs` in
 `spec/tests/integration/write_and_run_osws_spec.rb`; each entry adds a full simulation. Every
 fixture here is simulated there; the NYC file uses DOE Ref Pre-1980.
-`l200_primaryschool_rtu_ac.xml` is marked pending there: the simulation fails because
-`create_typical_building_from_model` adds `FanZoneExhaust` to the restroom and kitchen zones, and
-the topology measures only create HVAC in zones with no equipment (a buildingsync-measures-gem fix
-is planned). The example is reported as a failure if the planner falls back or the run fails with
-another error, and also once the measures accept exhaust fans, so remove the pending mark then.
+`l200_primaryschool_rtu_ac.xml` checks that the topology measures keep the `FanZoneExhaust` objects
+`create_typical_building_from_model` adds to the restroom and kitchen zones
+(BuildingSync/buildingsync-measures-gem#15, included in the pinned commit).
 
 ## Coverage
 
