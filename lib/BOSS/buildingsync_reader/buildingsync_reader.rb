@@ -8,12 +8,15 @@ require 'json'
 require 'openstudio-standards'
 require 'BOSS/boss_logger'
 require 'BOSS/constants'
+require 'BOSS/baseline_error'
 require_relative 'systems_map'
 require_relative 'bcl_weather_file_downloader'
 include Math
 
 module BOSS
   class BuildingSyncReader
+    attr_reader :building_xml
+
     def initialize(bsync_doc, epw_file_path, standard_to_be_used)
       @bsync_doc = bsync_doc
       @epw_file_path = epw_file_path
@@ -146,6 +149,10 @@ module BOSS
       BOSS.BOSS_logger.info("|\t|\t|\t- getting occupancy classification...")
       occupancy_classification = get_occupancy_classification
       BOSS.BOSS_logger.info("|\t|\t|\t  occupancy classification: #{occupancy_classification}")
+      if occupancy_classification.nil?
+        raise BOSS::BaselineError.new('The file has no OccupancyClassification for the modeled Building, ' \
+                                      "so BOSS can't choose a building type", stage: 'input')
+      end
       BOSS.BOSS_logger.info("|\t|\t|\t- getting total floor area...")
       total_floor_area = get_total_floor_area(num_indent=4)
       BOSS.BOSS_logger.info("|\t|\t|\t  total_floor_area: #{total_floor_area}")
@@ -360,8 +367,16 @@ module BOSS
       return aspect_ratio.to_f
     end
 
+    # @return [REXML::Element, nil] the facility HVACSystems element
+    def get_hvac_systems_xml
+      @facility_xml.elements["#{@ns}Systems/#{@ns}HVACSystems"]
+    end
+
     # get principal hvac system type
-    # @return [String]
+    # The first PrincipalHVACSystemType, in document order, that maps to a create_typical_building_from_model
+    # system_type choice. Types that map to no choice ("" in BuildingSyncToOSSystemMaps, such as Dedicated
+    # Outdoor Air System) or are missing from the map are logged and skipped.
+    # @return [String, nil] nil when no HVACSystem has a type that maps to a choice
     def get_principal_HVAC_system_type
       BOSS.BOSS_logger.info("|\t|\t- finding first hvac system with principal hvac system type...")
       # if no hvac systems, return nil
@@ -371,24 +386,33 @@ module BOSS
         return nil
       end
 
-      # find first none nil principal_HVAC_system_type
+      # principal_types in document order
       hvac_systems = hvac_systems.reject {|s| s.class == REXML::Comment}
-      principal_HVAC_system_type = hvac_systems.map {|s| s.elements["#{@ns}PrincipalHVACSystemType/"]&.text}
-      first_principal_HVAC_system_type = principal_HVAC_system_type.find {|x| !x.nil?}
+      principal_types = hvac_systems.map {|s| s.elements["#{@ns}PrincipalHVACSystemType/"]&.text&.strip}.compact
 
-      # if none, return nil, else return mapping
-      if first_principal_HVAC_system_type.nil?
+      # if none, return nil
+      if principal_types.empty?
         BOSS.BOSS_logger.info("|\t|\t  no hvac systems principal hvac system type ")
         return nil
       end
 
-      # map
-      BOSS.BOSS_logger.info("|\t|\t  principal hvac system type: #{first_principal_HVAC_system_type}")
-      BOSS.BOSS_logger.info("|\t|\t- mapping #{first_principal_HVAC_system_type} to measure arg options...")
-      os_principal_HVAC_system_type = BuildingSyncToOSSystemMaps.get_hvac_map[first_principal_HVAC_system_type.to_s]
-      BOSS.BOSS_logger.info("|\t|\t  os principal hvac system type: #{os_principal_HVAC_system_type}")
+      # map: the first type with a measure arg option wins
+      hvac_map = BuildingSyncToOSSystemMaps.get_hvac_map
+      principal_types.each do |principal_type|
+        BOSS.BOSS_logger.info("|\t|\t  principal hvac system type: #{principal_type}")
+        BOSS.BOSS_logger.info("|\t|\t- mapping #{principal_type} to measure arg options...")
+        os_type = hvac_map[principal_type]
+        if os_type.nil? || os_type.empty?
+          BOSS.BOSS_logger.info("|\t|\t  no measure arg option for #{principal_type}; skipped")
+          next
+        end
 
-      return os_principal_HVAC_system_type
+        BOSS.BOSS_logger.info("|\t|\t  os principal hvac system type: #{os_type}")
+        return os_type
+      end
+
+      BOSS.BOSS_logger.info("|\t|\t  no principal hvac system type maps to a measure arg option")
+      return nil
     end
 
     # IDs that a measure names as a proposed system: AlternativeSystemReplacement, ModifiedSystem or
