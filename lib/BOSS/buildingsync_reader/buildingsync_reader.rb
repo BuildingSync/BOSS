@@ -415,46 +415,94 @@ module BOSS
       return nil
     end
 
-    # get sum of /Systems/LightingSystems/LightingSystem/InstalledPower
-    # @return [String]
+    # IDs that a measure names as a proposed system: AlternativeSystemReplacement, ModifiedSystem or
+    # AlternativeSystemAdded anywhere under its TypeOfMeasure, minus the IDs the same measure also names as
+    # ExistingSystemReplaced, ExistingSystemAffected or ExistingSystemRemoved (a system modified in place
+    # describes the existing system). Measures whose ImplementationStatus is Completed, MV or Verified are
+    # already installed, so their systems are not proposed. Baseline lookups leave these IDs out.
+    # @return [Array<String>]
+    INSTALLED_MEASURE_STATUSES = ['Completed', 'MV', 'Verified'].freeze
+
+    def get_proposed_system_ids
+      proposed_ids = []
+      @facility_xml.elements.each("#{@ns}Measures/#{@ns}Measure") do |measure|
+        type_of_measure = measure.elements["#{@ns}TypeOfMeasure"]
+        next if type_of_measure.nil?
+        next if INSTALLED_MEASURE_STATUSES.include?(measure.elements["#{@ns}ImplementationStatus"]&.text&.strip)
+
+        id_refs = lambda do |names|
+          names.flat_map { |name| type_of_measure.get_elements(".//#{@ns}#{name}") }.filter_map { |e| e.attributes['IDref'] }
+        end
+        proposed = id_refs.call(['AlternativeSystemReplacement', 'ModifiedSystem', 'AlternativeSystemAdded'])
+        existing = id_refs.call(['ExistingSystemReplaced', 'ExistingSystemAffected', 'ExistingSystemRemoved'])
+        proposed_ids.concat(proposed - existing)
+      end
+      proposed_ids.uniq
+    end
+
+    # @param path [String] system path relative to Facility, such as "Systems/LightingSystems/LightingSystem"
+    # @param label [String] name used in the log line, such as "lighting systems"
+    # @param num_indent [Integer] log indent depth
+    # @return [Array<REXML::Element>] the systems a measure does not name as proposed (empty when the file has
+    #   none); logs the IDs left out
+    def _get_baseline_systems(path, label, num_indent = 3)
+      indent = "|\t" * num_indent
+      systems = @facility_xml.get_elements(path.split('/').map { |name| "#{@ns}#{name}" }.join('/'))
+      return [] if systems.empty?
+
+      proposed_ids = get_proposed_system_ids
+      proposed, systems = systems.partition { |system| proposed_ids.include?(system.attributes['ID']) }
+      if !proposed.empty?
+        BOSS.BOSS_logger.info("#{indent}  left out #{label} named as proposed by a measure: " \
+                              "#{proposed.map { |system| system.attributes['ID'] }.join(', ')}")
+      end
+      systems
+    end
+
+    # get sum of /Systems/LightingSystems/LightingSystem/InstalledPower, leaving out proposed systems
+    # @return [Float, nil] nil when there is no existing LightingSystem or one has no InstalledPower
     def get_total_installed_power
       # if no lighting systems, return nil
       BOSS.BOSS_logger.info("|\t|\t|\t- finding all lighting system installed power...")
-      lighting_systems = @facility_xml.elements.each("#{@ns}Systems/#{@ns}LightingSystems/#{@ns}LightingSystem") {|s| s}
-      if lighting_systems.nil?
-        BOSS.BOSS_logger.info("|\t|\t|\t  no lighting systems found")
+      lighting_systems = _get_baseline_systems('Systems/LightingSystems/LightingSystem', 'lighting systems')
+      if lighting_systems.empty?
+        BOSS.BOSS_logger.info("|\t|\t|\t  no existing lighting systems found")
         return nil
       end
 
       # get all all_installed_powers
-      lighting_systems = lighting_systems.reject {|s| s.class == REXML::Comment}
       all_installed_powers = lighting_systems.map {|s| s.elements["#{@ns}InstalledPower/"]&.first&.to_s&.to_f}
       BOSS.BOSS_logger.info("|\t|\t|\t  all lighting system installed power: #{all_installed_powers}")
 
       # if any nil, return nil, else return sum
-      return nil if all_installed_powers.length == 0
-      return nil if !all_installed_powers.all?
+      missing = lighting_systems.zip(all_installed_powers).select { |_, power| power.nil? }.map { |s, _| s.attributes['ID'] }
+      if !missing.empty?
+        BOSS.BOSS_logger.info("|\t|\t|\t  no InstalledPower on lighting systems: #{missing.join(', ')}")
+        return nil
+      end
       return all_installed_powers.sum
     end
 
-    # get sum of /Systems/LightingSystems/PlugLoads/WeightedAverageLoad
-    # @return [String]
+    # get sum of /Systems/PlugLoads/PlugLoad/WeightedAverageLoad, leaving out proposed systems
+    # @return [Float, nil] nil when there is no existing PlugLoad or one has no WeightedAverageLoad
     def get_total_weighted_average_load
       # if no plug_loads, return nil
       BOSS.BOSS_logger.info("|\t|\t|\t- finding all plug load systems weighted average load...")
-      plug_loads = @facility_xml.elements.each("#{@ns}Systems/#{@ns}PlugLoads/#{@ns}PlugLoad") {|s| s}
-      if plug_loads.nil?
-        BOSS.BOSS_logger.info("|\t|\t|\t  no plug load systems found")
+      plug_loads = _get_baseline_systems('Systems/PlugLoads/PlugLoad', 'plug loads')
+      if plug_loads.empty?
+        BOSS.BOSS_logger.info("|\t|\t|\t  no existing plug load systems found")
         return nil
       end
       # get all weighted_average_loads
-      plug_loads = plug_loads.reject {|s| s.class == REXML::Comment}
       all_weighted_average_loads = plug_loads.map {|s| s.elements["#{@ns}WeightedAverageLoad/"]&.text}
       BOSS.BOSS_logger.info("|\t|\t|\t  all plug load system weighted average load: #{all_weighted_average_loads}")
 
       # if any nil, return nil, else return sum
-      return nil if all_weighted_average_loads.length == 0
-      return nil if !all_weighted_average_loads.all?
+      missing = plug_loads.zip(all_weighted_average_loads).select { |_, load| load.nil? }.map { |s, _| s.attributes['ID'] }
+      if !missing.empty?
+        BOSS.BOSS_logger.info("|\t|\t|\t  no WeightedAverageLoad on plug loads: #{missing.join(', ')}")
+        return nil
+      end
       return all_weighted_average_loads.map {|s| s.to_f}.sum
     end
 

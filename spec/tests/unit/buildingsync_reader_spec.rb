@@ -559,6 +559,96 @@ RSpec.describe 'BuildingSyncReader' do
     end
   end
 
+  describe 'proposed systems in baseline lookups should' do
+    # Facility with LightingSystems and PlugLoads, and one measure that names `proposed` as its
+    # replacement (or `kind`) and `existing` as the system it replaces (or affects).
+    def reader_with_measure(systems, kind: 'AlternativeSystemReplacement', proposed: [], existing: [], existing_kind: 'ExistingSystemReplaced',
+                            status: nil)
+      refs = existing.map { |id| "<#{existing_kind} IDref=\"#{id}\"/>" } + proposed.map { |id| "<#{kind} IDref=\"#{id}\"/>" }
+      status_xml = status ? "<ImplementationStatus>#{status}</ImplementationStatus>" : ''
+      doc = REXML::Document.new <<~XML
+        <BuildingSync>
+          <Facilities>
+            <Facility>
+              <Sites><Site/></Sites>
+              <Systems>#{systems}</Systems>
+              <Measures>
+                <Measure ID="Measure-1">
+                  <TypeOfMeasure><Replacements><Replacement>#{refs.join}</Replacement></Replacements></TypeOfMeasure>
+                  #{status_xml}
+                </Measure>
+              </Measures>
+            </Facility>
+          </Facilities>
+        </BuildingSync>
+      XML
+      BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+    end
+
+    lighting = <<~XML
+      <LightingSystems>
+        <LightingSystem ID="LightingSystem-1"><InstalledPower>2</InstalledPower></LightingSystem>
+        <LightingSystem ID="LightingSystem-new"><InstalledPower>3</InstalledPower></LightingSystem>
+      </LightingSystems>
+      <PlugLoads>
+        <PlugLoad ID="PlugLoad-1"><WeightedAverageLoad>4</WeightedAverageLoad></PlugLoad>
+        <PlugLoad ID="PlugLoad-new"><WeightedAverageLoad>1</WeightedAverageLoad></PlugLoad>
+      </PlugLoads>
+    XML
+
+    it 'leave out a LightingSystem or PlugLoad that a measure names as its replacement' do
+      reader = reader_with_measure(lighting, proposed: ['LightingSystem-new', 'PlugLoad-new'], existing: ['LightingSystem-1', 'PlugLoad-1'])
+      expect(reader.get_proposed_system_ids).to eq ['LightingSystem-new', 'PlugLoad-new']
+      expect(reader.get_total_installed_power).to eq 2
+      expect(reader.get_total_weighted_average_load).to eq 4
+    end
+
+    it 'leave out modified and added systems' do
+      expect(reader_with_measure(lighting, kind: 'ModifiedSystem', proposed: ['LightingSystem-new']).get_total_installed_power).to eq 2
+      expect(reader_with_measure(lighting, kind: 'AlternativeSystemAdded', proposed: ['PlugLoad-new']).get_total_weighted_average_load).to eq 4
+    end
+
+    it 'keep a system that the same measure also names as existing, such as one modified in place' do
+      reader = reader_with_measure(lighting, kind: 'ModifiedSystem', proposed: ['LightingSystem-1'], existing: ['LightingSystem-1'],
+                                             existing_kind: 'ExistingSystemAffected')
+      expect(reader.get_proposed_system_ids).to eq []
+      expect(reader.get_total_installed_power).to eq 5
+    end
+
+    it 'not skip the step because a proposed system has no InstalledPower' do
+      systems = <<~XML
+        <LightingSystems>
+          <LightingSystem ID="LightingSystem-1"><InstalledPower>2</InstalledPower></LightingSystem>
+          <LightingSystem ID="LightingSystem-new"/>
+        </LightingSystems>
+      XML
+      expect(reader_with_measure(systems, proposed: ['LightingSystem-new']).get_total_installed_power).to eq 2
+      expect(reader_with_measure(systems).get_total_installed_power).to be_nil
+    end
+
+    it 'count the systems of a measure that is already installed' do
+      ['Completed', 'MV', 'Verified'].each do |status|
+        reader = reader_with_measure(lighting, proposed: ['LightingSystem-new'], existing: ['LightingSystem-1'], status:)
+        expect(reader.get_proposed_system_ids).to eq []
+      end
+      reader = reader_with_measure(lighting, proposed: ['LightingSystem-new'], existing: ['LightingSystem-1'], status: 'Proposed')
+      expect(reader.get_total_installed_power).to eq 2
+    end
+
+    it 'return nil when every system is proposed' do
+      reader = reader_with_measure(lighting, proposed: ['LightingSystem-1', 'LightingSystem-new', 'PlugLoad-1', 'PlugLoad-new'])
+      expect(reader.get_total_installed_power).to be_nil
+      expect(reader.get_total_weighted_average_load).to be_nil
+    end
+
+    it 'count every system when no measure names one' do
+      reader = reader_with_measure(lighting)
+      expect(reader.get_proposed_system_ids).to eq []
+      expect(reader.get_total_installed_power).to eq 5
+      expect(reader.get_total_weighted_average_load).to eq 5
+    end
+  end
+
   describe 'get_window_data should' do
       good_window = <<~XML
         <FenestrationSystem ID='1' xmlns:auc=\"http://buildingsync.net/schemas/bedes-auc/2019\">
