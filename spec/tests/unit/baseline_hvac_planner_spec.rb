@@ -192,7 +192,7 @@ RSpec.describe BOSS::BaselineHvacPlanner do
         expect(plan.status).to eq(:fallback)
         expect(plan.messages).to eq(["#{name} cannot be added to central_gas_furnace pair: the furnace air loop already serves " \
                                      'every zone in scope and supplies their outdoor air, and a separate ventilation loop ' \
-                                     'cannot share zones with an air loop (mapping doc line 96).'])
+                                     'cannot share zones with an air loop.'])
       end
     end
 
@@ -838,7 +838,7 @@ RSpec.describe BOSS::BaselineHvacPlanner do
                             .plan(reader.get_hvac_systems_xml, reader.get_standard_template)
 
       expect(plan.status).to eq(:fallback)
-      expect(plan.messages.join).to match(/row 83/)
+      expect(plan.messages.join).to match(/no buildingsync-measures-gem measure/)
     end
 
     ['Example_ASHRAE_L2_Report.xml', 'BuildingEQ-1.0.0.xml'].each do |file_name|
@@ -1002,7 +1002,7 @@ RSpec.describe BOSS::BaselineHvacPlanner do
       plan = described_class.new(allow_approximations: false).plan(reader.get_hvac_systems_xml, reader.get_standard_template)
 
       expect(plan.status).to eq(:fallback)
-      expect(plan.messages.join).to match(/Exhaust air heat .* row 83/)
+      expect(plan.messages.join).to match(/Exhaust air heat .* no buildingsync-measures-gem measure/)
     end
   end
 

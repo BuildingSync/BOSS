@@ -32,7 +32,7 @@ ruby spec/files/v2.7.0/l200_hvac/generate.rb
   `spec/schemas`. Element order inside a sequence matters, for example `HeatingMedium` comes
   before `PrimaryFuel` in a `HeatingSource`.
 - A `pair:` entry is the `DeliveryType` of a separate cooling-only delivery, written in the
-  explicit form of mapping doc line 38: `Delivery-1` heats only (its CoolingSource is
+  explicit form, which references both sources: `Delivery-1` heats only (its CoolingSource is
   `CoolingSource-None`, with `NoCooling`), and `Delivery-2` cools only (its HeatingSource is
   `HeatingSource-None`, with `NoHeating`).
 - `EXAMPLES` maps each output name to a conditioning configuration plus an optional

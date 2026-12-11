@@ -61,7 +61,7 @@ AIR_CONDENSER = '<CondenserPlant ID="CondenserPlant-Air"><AirCooled/></Condenser
 # Conditioning configurations, one per DELIVERY_RULES :match row (heat pump backup fuel both ways)
 # plus the baseboard heating_with_terminal_cooling pairs. :pair is the DeliveryType of a
 # cooling-only delivery: :delivery then heats only (its CoolingSource is NoCooling), and the :pair
-# delivery cools only (its HeatingSource is NoHeating), in the explicit form of mapping doc line 38.
+# delivery cools only (its HeatingSource is NoHeating). Each delivery references both sources (explicit form).
 CONDITIONING = {
   'ptac' => { delivery: '<ZoneEquipment/>', heating: ELECTRIC_RESISTANCE,
               cooling: dx('Packaged terminal air conditioner (PTAC)') },

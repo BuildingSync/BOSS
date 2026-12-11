@@ -36,12 +36,13 @@ module BOSS
     STATUSES = [:match, :mapping_gap, :not_mappable, :missing_input, :conflicting_input, :no_hvac, :integrated].freeze
 
     # Why a result may go ahead without being a plain match:
-    #   :doc           - the mapping doc says the record does not block the conditioning match (rows 88-89)
-    #   :policy        - BOSS accepts something the doc calls not mappable; needs allow_approximations
-    #   :approximation - a match that builds a measure the doc calls a mapping gap;
+    #   :doc           - the record does not block the conditioning match (integrated, untyped or None ventilation)
+    #   :policy        - BOSS accepts a record the strict rules block (a missing NoCooling/NoHeating reference, an
+    #                    economizer-only delivery, VentilationType Unknown, ComStock recovery); needs allow_approximations
+    #   :approximation - a match that builds a measure that cannot represent the record exactly;
     #                    needs allow_approximations (reserved for future mappings)
     #   :unused        - records in the file that nothing references, so the baseline does not use them;
-    #                    never blocks (fix plan D5: data present but unused never fails)
+    #                    never blocks (data present but unused never fails)
     BASES = [:doc, :policy, :approximation, :unused].freeze
 
     # The HVACSystem records a Delivery reaches through its source and plant references, by index kind.
@@ -222,8 +223,8 @@ module BOSS
       end
 
       # boiler_fuel for hvac_heating_with_terminal_cooling, from HP/PrimaryFuel, else HS/PrimaryFuel.
-      # Unmapped fuels are fallback reasons, not approximations: doc line 22 makes missing input its own
-      # result, so there is no default fuel.
+      # Unmapped fuels are fallback reasons, not approximations: missing input is its own result, so
+      # there is no default fuel.
       # @return [Array(String, nil), Array(nil, Array(Symbol, String, String|nil))] the argument, or
       #   the failure as [status, message, configuration override]
       def boiler_fuel_check
@@ -256,7 +257,7 @@ module BOSS
                                          "differs from its boiler, HeatingPlant #{plant_id} PrimaryFuel '#{fuel}'."]
                   elsif ['District steam', 'District hot water'].include?(fuel)
                     [:not_mappable, "Steam / district / solar-thermal heating: boiler fuel '#{fuel}' (#{record}). District heat is " \
-                                    'not a boiler fuel, and buildingsync-measures-gem has no district-heating measure (mapping doc row 79).',
+                                    'not a boiler fuel, and buildingsync-measures-gem has no district-heating measure.',
                      'Steam / district / solar-thermal heating']
                   elsif fuel == 'Unknown'
                     [:missing_input, "Boiler fuel 'Unknown' (#{record}) does not identify a boiler_fuel. Use #{BOILER_FUEL_NAMES}."]
@@ -275,7 +276,7 @@ module BOSS
         exists(h, 'Furnace') && eq(hs, 'PrimaryFuel', 'Natural gas') && eq(hs, 'HeatingMedium', 'Air')
       end
 
-      # Heating-only: a CoolingSource with NoCooling (the mapping doc line 38 form), or no
+      # Heating-only: a CoolingSource with NoCooling (the explicit form), or no
       # CoolingSourceID, which only pairing reads as none (BOSS policy).
       def heating_only = ref_ids(d, 'CoolingSourceID').empty? || exists(c, 'NoCooling')
 
@@ -663,7 +664,7 @@ module BOSS
     }.freeze
     PAIRING = 'Pairing heating-only and cooling-only PTAC deliveries'
     # The step builder sends zone_scope all_model_zones, so the measure also equips zones with no thermostat.
-    # Drop this clause when the step builder targets conditioned_model_zones (fix-plan item 8).
+    # Drop this clause when the step builder targets conditioned_model_zones (BuildingSync/buildingsync-measures-gem#16).
     TERMINAL_COOLING_ZONE_SCOPE = ', including any zone without a thermostat'
     # Heating variants whose measure call builds one shared plant or furnace, so every heating
     # delivery it covers must name the same one: [Context reader, plural, singular, what is built].
@@ -766,7 +767,7 @@ module BOSS
     end
 
     # @param allow_approximations [Boolean] when false, records BOSS accepts by policy or as an
-    #   approximation keep the mapping doc's blocking status (:not_mappable, :missing_input, :mapping_gap)
+    #   approximation keep their blocking status (:not_mappable, :missing_input, :mapping_gap)
     # @param building_type [String, nil] the standards building type BOSS passes to create_typical
     def initialize(allow_approximations: true, building_type: nil)
       @allow_approximations = allow_approximations
@@ -919,7 +920,7 @@ module BOSS
 
     UNUSED_CONFIGURATION = 'Unreferenced records'
 
-    # The mapping doc rejects extra delivery mechanisms (line 95); reading an economizer-only
+    # Extra delivery mechanisms are rejected, not ignored; reading an economizer-only
     # delivery as its central delivery's controls is BOSS policy, so it blocks without approximations.
     def _economizer_note(sys, delivery, host_id)
       delivery_id = delivery.attributes['ID']
@@ -934,11 +935,11 @@ module BOSS
       message = if @allow_approximations
                   "Delivery #{delivery_id} has only air-side economizer and reset controls, and #{shared} " \
                     "central delivery #{host_id}, so it is read as #{host_id}'s controls, not separate " \
-                    'equipment. This is BOSS policy; the mapping doc rejects extra delivery mechanisms (line 95). ' \
+                    'equipment. This is BOSS policy; without approximations an extra delivery mechanism is rejected, not ignored. ' \
                     "Economizer settings in the file are not transferred; the baseline economizer follows the standards template's rules."
                 else
                   "Delivery #{delivery_id} has only air-side economizer and reset controls and no equipment of its own; " \
-                    "the mapping doc rejects extra delivery mechanisms. Move them into #{host_id}'s " \
+                    "extra delivery mechanisms are rejected, not ignored. Move them into #{host_id}'s " \
                     'CentralAirDistribution/FanBased (after ReheatSource), or allow approximations to read them as ' \
                     "#{host_id}'s controls."
                 end
@@ -1178,7 +1179,7 @@ module BOSS
     end
 
     # Two configurations on overlapping premises would put two heating_with_terminal_cooling systems in
-    # the same zones; mapping doc line 97 forbids conditioning deliveries that overlap zones. The
+    # the same zones, and two conditioning configurations cannot serve the same zones. The
     # planner merges same-argument pairs without checking, so the matcher blocks them here.
     # @return [Array(Array<Result>, Array)] blocking results, and the groups they replace
     def _terminal_cooling_overlap(sys, groups)
@@ -1195,7 +1196,7 @@ module BOSS
         delivery_ids = ->(xs) { xs.map { |x| x.d.attributes['ID'] }.join(', ') }
         named = cluster.map { |hs, cs| "#{delivery_ids.call(hs.map(&:first))} with #{delivery_ids.call(cs)} (#{_scope_text(scope[[hs, cs]])})" }
         message = "#{PAIRING}: the pairs #{named.join('; ')} serve overlapping premises, and two #{TERMINAL_COOLING_MEASURE} " \
-                  'configurations cannot serve the same zones (mapping doc line 97). Combine the deliveries that serve the same zones, ' \
+                  'configurations cannot serve the same zones. Combine the deliveries that serve the same zones, ' \
                   'or link each pair to premises distinct from the other pairs.'
         members = cluster.flat_map(&contexts)
         _result(:conflicting_input, sys.attributes['ID'], members.map { |x| x.d.attributes['ID'] },
@@ -1361,7 +1362,7 @@ module BOSS
       "Generated: #{generated}.#{" Not transferred: #{quantities.join(', ')}." unless quantities.empty?}"
     end
 
-    # Mapping doc line 38 requires both references on every delivery, including explicit NoCooling /
+    # Both source references are required on every delivery, including explicit NoCooling /
     # NoHeating sources. Reading a missing reference on a pair half as none is BOSS policy: a WARN
     # note, or blocking missing input when approximations are not allowed.
     # @return [String, nil] nil for the explicit form
@@ -1373,13 +1374,14 @@ module BOSS
       return nil if absent.empty?
 
       unless @allow_approximations
-        return "Missing #{absent.map { |d, ref, _, _| "#{d.attributes['ID']}/#{ref}" }.join(', ')}: mapping doc line 38 requires " \
-               "#{absent.map(&:last).uniq.join(' and ')}; BOSS reads a missing reference as none only when approximations are allowed."
+        return "Missing #{absent.map { |d, ref, _, _| "#{d.attributes['ID']}/#{ref}" }.join(', ')}: every Delivery must reference both a HeatingSource and a CoolingSource; " \
+               "add #{absent.map(&:last).uniq.join(' and ')}. BOSS reads a missing reference as none only when approximations are allowed."
       end
 
       "#{absent.map { |d, ref, _, _| "Delivery #{d.attributes['ID']} has no #{ref}" }.join(' and ')}; BOSS reads the missing " \
         "#{absent.length > 1 ? 'references' : 'reference'} as #{absent.map { |a| a[2] }.uniq.join(' and ')} for #{TERMINAL_COOLING_MEASURE}. " \
-        'This is BOSS policy: mapping doc line 38 requires an explicit NoCooling/NoHeating source. ' \
+        'This is BOSS policy; without approximations every Delivery must reference both a HeatingSource and a CoolingSource, ' \
+        'with an explicit NoCooling/NoHeating source when it has none. ' \
         "Add #{{ 1 => 'one', 2 => 'both' }.fetch(absent.length, 'them')} to remove this warning."
     end
 
@@ -1419,11 +1421,12 @@ module BOSS
       names.include?('AirSideEconomizer') && (names - ECONOMIZER_ONLY_CHILDREN).empty?
     end
 
-    # Doc row 89: a MechanicalVentilation record with VentilationType None or no type names no
-    # ventilation equipment. 'Unknown' is read as untyped (by policy; the doc names only None and
-    # absent). Every other MechanicalVentilation child (rates, DCV, controls, capacity, makeup-air
-    # source) is an unmapped property the topology match does not transfer (doc line 101).
-    # @return [Symbol, nil] :none, :untyped, :unknown, or nil when the record is not a row 89 record
+    # A MechanicalVentilation record with VentilationType None or no type names no ventilation
+    # equipment. 'Unknown' is read as untyped (BOSS policy; the rule covers only None and absent).
+    # Every other MechanicalVentilation child (rates, DCV, controls, capacity, makeup-air
+    # source) is an unmapped property the topology match does not transfer.
+    # @return [Symbol, nil] :none, :untyped, :unknown, or nil when the record is not a
+    #   MechanicalVentilation-only record with one of those types
     def _row89_type(other)
       type_node = Context.nodes(other, 'OtherHVACType').first
       return nil if type_node.nil? || type_node.elements.to_a.map(&:name) != ['MechanicalVentilation']
@@ -1477,13 +1480,13 @@ module BOSS
         VENTILATION_MEASURES.key?(Context.texts(index[:other][other_id], 'OtherHVACType/MechanicalVentilation/VentilationType').first)
       end
       host_failure = ["Recovery on ventilation equipment #{hosts.join(', ')}: no measure adds HRV/ERV " \
-                      'to a DOAS or ventilation-only unit (mapping doc row 83).']
+                      'to a DOAS or ventilation-only unit.']
       # Explicit unsupported Integration comes first: no link fix can make it mappable. A stand-alone
       # HRV/ERV on a DOAS or ventilation-only unit's delivery gets the more specific reason.
       if integration == [STAND_ALONE]
         return fail_with.call(:not_mappable, host_failure) unless hosts.empty?
 
-        return fail_with.call(:not_mappable, ['Stand-alone HRV/ERV: no measure creates one (mapping doc row 83); BOSS models ' \
+        return fail_with.call(:not_mappable, ['Stand-alone HRV/ERV: no measure creates one; BOSS models ' \
                                               "recovery only when it is '#{RECOVERY_INTEGRATION}'."])
       end
       if !integration.empty? && integration != [RECOVERY_INTEGRATION]
@@ -1508,8 +1511,8 @@ module BOSS
 
       if _recovery_own_path?(sys, other, index)
         return fail_with.call(:not_mappable, ["Recovery on a ventilation-only air path: linked deliveries #{linked_ids.join(', ')} " \
-                                              'have NoHeating and NoCooling. No measure creates a separate HRV/ERV (mapping doc ' \
-                                              'row 83); BOSS models recovery only on a conditioning air loop.'])
+                                              'have NoHeating and NoCooling. No measure creates a separate HRV/ERV; BOSS models recovery ' \
+                                              'only on a conditioning air loop.'])
       end
 
       ptac_links = _recovery_ptac_link_messages(linked_ids, loop_ptacs)
@@ -1532,24 +1535,24 @@ module BOSS
         return fail_with.call(:conflicting_input, non_central.map { |id| "Delivery '#{id}' must be central air distribution" })
       end
 
-      # Doc row 83 calls recovery not mappeable in buildingsync-measures-gem; BOSS models it with
+      # buildingsync-measures-gem has no measure that creates recovery; BOSS models it with
       # ComStock's upgrade measure by policy. Property checks come after this gate, so strict mode
-      # always reports row 83 for an otherwise well-formed record.
+      # always reports the missing measure for an otherwise well-formed record.
       unless @allow_approximations
-        return fail_with.call(:not_mappable, ["#{RECOVERY_CONFIGURATION}: no buildingsync-measures-gem measure (mapping doc row 83); " \
+        return fail_with.call(:not_mappable, ["#{RECOVERY_CONFIGURATION}: no buildingsync-measures-gem measure adds it; " \
                                               'BOSS models it with ComStock only when approximations are allowed.'])
       end
 
       if COMSTOCK_RECOVERY_EXCLUDED_BUILDING_TYPES.any? { |t| t.casecmp?(@building_type.to_s) }
         return _result(:not_mappable, sys_id, ids, premises, nil,
                        ["Not modeled: ComStock's recovery measure excludes building type '#{@building_type}', and " \
-                        'buildingsync-measures-gem has no recovery measure (mapping doc row 83). The baseline has no audited ' \
+                        'buildingsync-measures-gem has no measure that adds recovery. The baseline has no audited ' \
                         'heat or energy recovery (any recovery 90.1 requires is still added by the sizing step).'],
                        configuration: RECOVERY_CONFIGURATION, blocking: false, basis: :policy)
       end
 
       # One control-property rule (see _select_other): DemandControlVentilation, VentilationControlMethods
-      # and VentilationZoneControl block only on stand-alone DOAS and Ventilation Only (doc rows 60-61).
+      # and VentilationZoneControl block only on stand-alone DOAS and Ventilation Only.
       # Here they are unmapped properties named in the note. MakeupAirSourceID is the one recovery
       # exception: it names another system as the air source.
       x_probe = Context.new(sys, other, index)
@@ -1563,8 +1566,7 @@ module BOSS
       return fail_with.call(:conflicting_input, failures) unless failures.empty?
 
       ventilation_type = (Context.texts(mv, 'VentilationType') & RECOVERY_TYPES).first
-      messages << 'Modeled with the ComStock recovery measure, which buildingsync-measures-gem does not provide ' \
-                  '(mapping doc row 83).'
+      messages << 'Modeled with the ComStock recovery measure, which buildingsync-measures-gem does not provide.'
       messages << RECOVERY_TYPE_NOTES.fetch(ventilation_type)
       messages << RECOVERY_RUN_TIME_NOTE + _ignored_suffix(other)
       # ComStock takes no arguments; ventilation_type selects the planner's HRV or ERV modifier.
@@ -1624,13 +1626,14 @@ module BOSS
       !x.d.nil? && x.exists(x.h, 'NoHeating') && x.exists(x.c, 'NoCooling') && x.absent(x.d, 'DeliveryType')
     end
 
-    # Row 89 records own their linked deliveries only when every one is explicitly unconditioned;
-    # otherwise those deliveries are still evaluated as conditioning deliveries, so a record with
-    # extra MechanicalVentilation children cannot hide the conditioning match. Integrated records
-    # never own their deliveries; recovery records are handled by _recovery_owns_deliveries?.
+    # Untyped or None ventilation records own their linked deliveries only when every one is
+    # explicitly unconditioned; otherwise those deliveries are still evaluated as conditioning
+    # deliveries, so a record with extra MechanicalVentilation children cannot hide the
+    # conditioning match. Integrated records never own their deliveries; recovery records are
+    # handled by _recovery_owns_deliveries?.
     # Other equipment records (spot exhaust, air cleaners, ...) still do; their results block,
     # so the plan falls back either way.
-    # TODO: when those become non-blocking notes (D1 cheap win 8), apply the row 89 rule to them too.
+    # TODO: when those become non-blocking notes, apply the same rule to them too.
     def _consumes_deliveries?(sys, other, index)
       return false if _recovery?(sys, other, index) || _integrated?(other)
       return true if _row89_type(other).nil?
@@ -1814,9 +1817,10 @@ module BOSS
 
       return _result(:missing_input, sys_id, ids, premises, nil, ['Missing LinkedDeliveryIDs.']) if linked_ids.empty?
 
-      # Row 89 records on conditioned deliveries never register in ventilation_links (see
-      # _consumes_deliveries?), so several of them on one conditioned delivery are not a shared-link
-      # conflict, the same as row 88. This check fires only for deliveries that consuming records share.
+      # Untyped or None ventilation records on conditioned deliveries never register in
+      # ventilation_links (see _consumes_deliveries?), so several of them on one conditioned delivery
+      # are not a shared-link conflict, the same as integrated records. This check fires only for
+      # deliveries that consuming records share.
       shared = linked_ids.select { |id| ventilation_links[id].length > 1 }
       broken = linked_ids.reject { |id| index[:delivery].key?(id) }
       conflicts = broken.map { |id| "LinkedDeliveryID '#{id}' does not resolve to a Delivery" } +
@@ -1850,7 +1854,7 @@ module BOSS
       end
 
       mv = x_probe.mv(other)
-      # Doc rows 60-61 list these control properties as absent or guards for stand-alone DOAS and
+      # These control properties must be absent or pass their guards for stand-alone DOAS and
       # Ventilation Only; everywhere else they are unmapped properties named in a note.
       failures = contexts.flat_map { |x| self.class.central_air_absent(x) }.uniq.map { |p| "#{p} must be absent" }
       failures += ['MakeupAirSourceID', 'VentilationControlMethods', 'VentilationZoneControl']
@@ -1866,14 +1870,14 @@ module BOSS
     INTEGRATED_CONFIGURATION = 'Integrated outdoor air'
     NO_VENTILATION_CONFIGURATION = 'No separate ventilation equipment'
 
-    # Doc row 88: outdoor air integrated with the linked deliveries' own air system, for any
+    # Outdoor air integrated with the linked deliveries' own air system, for any
     # VentilationType except DOAS, does not block the conditioning match. Links, if any, must resolve.
     # Integrated records never register links, so the shared-link check does not apply to them.
     def _select_integrated(sys_id, other, ids, premises, linked_ids, index, ventilation_type)
       if ventilation_type == 'Dedicated outdoor air system'
         return _result(:conflicting_input, sys_id, ids, premises, nil,
                        ['A dedicated outdoor air system is separate equipment, so it cannot be integrated with ' \
-                        'the linked deliveries (mapping doc row 88 excludes it).'],
+                        'the linked deliveries.'],
                        configuration: INTEGRATED_CONFIGURATION)
       end
 
@@ -1893,17 +1897,18 @@ module BOSS
               configuration: INTEGRATED_CONFIGURATION, blocking: false, basis: :doc)
     end
 
-    # Doc row 89: VentilationType None or untyped on conditioned deliveries names no ventilation
-    # equipment and does not block the conditioning match. Doc row 87: None on deliveries that are
-    # all explicitly unconditioned is explicit no HVAC, which blocks, because the whole-building
+    # VentilationType None or untyped on conditioned deliveries names no ventilation equipment
+    # and does not block the conditioning match. None on deliveries that are all explicitly
+    # unconditioned is explicit no HVAC, which blocks, because the whole-building
     # HVAC steps would condition those zones.
     def _select_row89(sys, other, ids, premises, linked_ids, index, ventilation_links, row89)
       sys_id = sys.attributes['ID']
       return _result(:missing_input, sys_id, ids, premises, nil, ['Missing LinkedDeliveryIDs.']) if linked_ids.empty?
 
-      # Row 89 records on conditioned deliveries never register in ventilation_links (see
+      # These records on conditioned deliveries never register in ventilation_links (see
       # _consumes_deliveries?), so several of them on one conditioned delivery are not a shared-link
-      # conflict, the same as row 88. This check fires only for deliveries that consuming records share.
+      # conflict, the same as integrated records. This check fires only for deliveries that consuming
+      # records share.
       shared = linked_ids.select { |id| ventilation_links[id].length > 1 }
       broken = linked_ids.reject { |id| index[:delivery].key?(id) }
       conflicts = broken.map { |id| "LinkedDeliveryID '#{id}' does not resolve to a Delivery" } +
@@ -1925,19 +1930,19 @@ module BOSS
 
         return _result(:missing_input, sys_id, ids, premises, nil,
                        ['MechanicalVentilation without VentilationType None on explicitly unconditioned deliveries ' \
-                        "#{linked_ids.join(', ')}; VentilationType None marks them as having no HVAC (mapping doc row 87)."])
+                        "#{linked_ids.join(', ')}; VentilationType None marks them as having no HVAC."])
       end
       unless explicit.empty?
         return _result(:missing_input, sys_id, ids, premises, nil,
                        ['MechanicalVentilation links both explicitly unconditioned deliveries ' \
                         "(#{explicit.map { |x| x.d.attributes['ID'] }.join(', ')}) and conditioned deliveries."])
       end
-      # Doc row 89 applies only when at least one linked delivery is not marked both NoHeating and
-      # NoCooling. Deliveries with both markers and a DeliveryType are ventilation deliveries.
+      # The None or untyped rule applies only when at least one linked delivery is not marked both
+      # NoHeating and NoCooling. Deliveries with both markers and a DeliveryType are ventilation deliveries.
       if contexts.all? { |x| x.exists(x.h, 'NoHeating') && x.exists(x.c, 'NoCooling') }
         return _result(:conflicting_input, sys_id, ids, premises, nil,
                        ["MechanicalVentilation links only unconditioned ventilation deliveries (#{linked_ids.join(', ')}); " \
-                        'mapping doc row 89 needs at least one conditioned delivery.'])
+                        'a MechanicalVentilation record with VentilationType None, Unknown or no type needs at least one conditioned delivery.'])
       end
 
       suffix = _ignored_suffix(other)

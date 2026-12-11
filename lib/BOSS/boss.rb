@@ -39,7 +39,7 @@ module BOSS
     #   today: 'hvac', which raises instead of falling back to create_typical HVAC); comma-separated
     #   values are split
     # @param allow_approximations [Boolean] allow HVAC records BOSS accepts by policy or as an
-    #   approximation (logged at WARN); false keeps the mapping doc's blocking status for them
+    #   approximation (logged at WARN); false keeps their blocking status
     # @yieldparam report [Hash] the written report (symbol keys), when a block is given
     # @return [String] the in.osw path
     class << self

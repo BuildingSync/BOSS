@@ -12,7 +12,7 @@ require 'fileutils'
 require 'BOSS/baseline_error'
 
 module BOSS
-  # DIR/baseline/baseline_report.json (fix plan D5): what Boss.write_baseline_osw built the baseline
+  # DIR/baseline/baseline_report.json: what Boss.write_baseline_osw built the baseline
   # from, or why it failed. Boss.run_baseline_osw runs in.osw only when the report says 'written'.
   #
   # Keys: report_version; outcome ('written' or 'failed'); failure {stage, message}, only when

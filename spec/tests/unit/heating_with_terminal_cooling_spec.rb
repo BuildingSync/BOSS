@@ -505,11 +505,11 @@ RSpec.describe 'Heating with terminal cooling: exhaust air recovery' do
       expect(text).not_to include('kitchen and dining zones have no audited recovery')
     end
 
-    it 'falls back on row 83 when approximations are off' do
+    it 'falls back on the missing recovery measure when approximations are off' do
       plan = plan(make_recovery(hvac_systems(l200_path), hrv, [furnace]), allow_approximations: false)
       expect(plan.status).to eq :fallback
       expect(plan.messages).to eq ['Exhaust air heat / energy recovery (not_mappable): Exhaust air heat / energy recovery: no ' \
-                                   'buildingsync-measures-gem measure (mapping doc row 83); BOSS models it with ComStock only when ' \
+                                   'buildingsync-measures-gem measure adds it; BOSS models it with ComStock only when ' \
                                    'approximations are allowed.']
     end
 
@@ -571,13 +571,13 @@ RSpec.describe 'Heating with terminal cooling: DOAS and Ventilation Only' do
   end
 
   ventilation.each do |type, (_, name)|
-    it "falls back for the central furnace pair with a stand-alone #{type}, citing mapping doc line 96" do
+    it "falls back for the central furnace pair with a stand-alone #{type}, since a ventilation loop cannot share zones with an air loop" do
       result = plan(add_ventilation(hvac_systems(l200_path), type))
 
       expect(result.status).to eq(:fallback)
       expect(result.messages).to eq(["#{name} cannot be added to Central furnace with cooling-only PTAC: the furnace air loop " \
                                      'already serves every zone in scope and supplies their outdoor air, and a separate ' \
-                                     'ventilation loop cannot share zones with an air loop (mapping doc line 96).'])
+                                     'ventilation loop cannot share zones with an air loop.'])
     end
   end
 
@@ -650,7 +650,7 @@ RSpec.describe 'Heating with terminal cooling: baseboard heating priority withou
       result = plan(absent_form(systems), allow_approximations: false)
 
       expect(result.status).to eq :fallback
-      expect(result.messages.join("\n")).to include('requires a CoolingSource with NoCooling and a HeatingSource with NoHeating')
+      expect(result.messages.join("\n")).to include('add a CoolingSource with NoCooling and a HeatingSource with NoHeating')
     end
 
     ['Dedicated outdoor air system', 'Supply only'].each do |type|
@@ -824,7 +824,7 @@ RSpec.describe 'Heating with terminal cooling: NoCooling / NoHeating references'
 
   def plan(systems, **options) = BOSS::BaselineHvacPlanner.new(**options).plan(systems, '90.1-2019')
 
-  it 'pairs the explicit form (mapping doc line 38) as a plain match in both modes, listing every source, heating delivery first' do
+  it 'pairs the explicit form (both source references) as a plain match in both modes, listing every source, heating delivery first' do
     [true, false].each do |allow|
       result = pair(hvac_systems(l200_path), allow_approximations: allow)
       expect([result.status, result.configuration, result.blocking, result.basis]).to eq [:match, configuration, nil, nil]
@@ -837,23 +837,27 @@ RSpec.describe 'Heating with terminal cooling: NoCooling / NoHeating references'
   {
     'absent/absent' => [{}, 'Delivery Delivery-44989380 has no CoolingSourceID and Delivery Delivery-44989400 has no HeatingSourceID; ' \
                             'BOSS reads the missing references as no cooling and no heating for hvac_heating_with_terminal_cooling. ' \
-                            'This is BOSS policy: mapping doc line 38 requires an explicit NoCooling/NoHeating source. ' \
-                            'Add both to remove this warning.',
-                        'Missing Delivery-44989380/CoolingSourceID, Delivery-44989400/HeatingSourceID: mapping doc line 38 requires ' \
-                        'a CoolingSource with NoCooling and a HeatingSource with NoHeating; BOSS reads a missing reference as none ' \
-                        'only when approximations are allowed.'],
+                            'This is BOSS policy; without approximations every Delivery must reference both a HeatingSource and a CoolingSource, ' \
+                            'with an explicit NoCooling/NoHeating source when it has none. Add both to remove this warning.',
+                        'Missing Delivery-44989380/CoolingSourceID, Delivery-44989400/HeatingSourceID: every Delivery must reference ' \
+                        'both a HeatingSource and a CoolingSource; add a CoolingSource with NoCooling and a HeatingSource with NoHeating. ' \
+                        'BOSS reads a missing reference as none only when approximations are allowed.'],
     'explicit NoCooling only' => [{ heating: false }, 'Delivery Delivery-44989400 has no HeatingSourceID; BOSS reads the missing ' \
                                                       'reference as no heating for hvac_heating_with_terminal_cooling. This is BOSS ' \
-                                                      'policy: mapping doc line 38 requires an explicit NoCooling/NoHeating source. ' \
+                                                      'policy; without approximations every Delivery must reference both a HeatingSource and a ' \
+                                                      'CoolingSource, with an explicit NoCooling/NoHeating source when it has none. ' \
                                                       'Add one to remove this warning.',
-                                  'Missing Delivery-44989400/HeatingSourceID: mapping doc line 38 requires a HeatingSource with ' \
-                                  'NoHeating; BOSS reads a missing reference as none only when approximations are allowed.'],
+                                  'Missing Delivery-44989400/HeatingSourceID: every Delivery must reference both a HeatingSource and a ' \
+                                  'CoolingSource; add a HeatingSource with NoHeating. BOSS reads a missing reference as none only when ' \
+                                  'approximations are allowed.'],
     'explicit NoHeating only' => [{ cooling: false }, 'Delivery Delivery-44989380 has no CoolingSourceID; BOSS reads the missing ' \
                                                       'reference as no cooling for hvac_heating_with_terminal_cooling. This is BOSS ' \
-                                                      'policy: mapping doc line 38 requires an explicit NoCooling/NoHeating source. ' \
+                                                      'policy; without approximations every Delivery must reference both a HeatingSource and a ' \
+                                                      'CoolingSource, with an explicit NoCooling/NoHeating source when it has none. ' \
                                                       'Add one to remove this warning.',
-                                  'Missing Delivery-44989380/CoolingSourceID: mapping doc line 38 requires a CoolingSource with ' \
-                                  'NoCooling; BOSS reads a missing reference as none only when approximations are allowed.']
+                                  'Missing Delivery-44989380/CoolingSourceID: every Delivery must reference both a HeatingSource and a ' \
+                                  'CoolingSource; add a CoolingSource with NoCooling. BOSS reads a missing reference as none only when ' \
+                                  'approximations are allowed.']
   }.each do |form, (drop, warning, strict)|
     it "pairs the #{form} form as a policy match, and blocks it as missing input in strict mode" do
       result = pair(absent_form(hvac_systems(l200_path), **drop))
@@ -875,7 +879,7 @@ RSpec.describe 'Heating with terminal cooling: NoCooling / NoHeating references'
     expect(absent.status).to eq :topology
     warning = absent.note_entries.find { |n| n[:level] == :warn }
     expect([warning[:basis], warning[:applied]]).to eq [:policy, true]
-    expect(warning[:text]).to include('mapping doc line 38')
+    expect(warning[:text]).to include('every Delivery must reference both a HeatingSource and a CoolingSource')
 
     strict = plan(absent_form(hvac_systems(l200_path)), allow_approximations: false)
     expect(strict.status).to eq :fallback
@@ -1170,7 +1174,7 @@ RSpec.describe 'Heating with terminal cooling: pairing cardinality' do
           .to eq [[:conflicting_input, electric_baseboard, nil, ['D-B1', 'D-P1', 'D-B2', 'D-P2']]]
         expect(results.first.messages).to eq ["Pairing heating-only and cooling-only PTAC deliveries: the pairs #{named} serve overlapping " \
                                               'premises, and two hvac_heating_with_terminal_cooling configurations cannot serve the same ' \
-                                              'zones (mapping doc line 97). Combine the deliveries that serve the same zones, or link each ' \
+                                              'zones. Combine the deliveries that serve the same zones, or link each ' \
                                               'pair to premises distinct from the other pairs.']
         expect(plan(systems, allow_approximations: allow).status).to eq :fallback
       end

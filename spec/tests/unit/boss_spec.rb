@@ -202,7 +202,7 @@ RSpec.describe BOSS::Boss do
   describe '.write_baseline_osw allow_approximations' do
     erv_path = File.join(BOSS_SPEC_FILES_DIR, 'v2.7.0', 'Example_ASHRAE_L2_Report_l200_erv.xml')
 
-    { true => ['topology', []], false => ['fallback', [/row 83/]] }.each do |allow, (status, messages)|
+    { true => ['topology', []], false => ['fallback', [/no buildingsync-measures-gem measure/]] }.each do |allow, (status, messages)|
       it "passes allow_approximations: #{allow} through to the planner and the report" do
         Dir.mktmpdir do |output_dir|
           described_class.write_baseline_osw(erv_path, output_dir, nil, ASHRAE90_1, allow_approximations: allow)
@@ -237,7 +237,7 @@ RSpec.describe BOSS::Boss do
     end
   end
 
-  # Fix plan D5: baseline_report.json, the failure report and the stale OSW removal.
+  # baseline_report.json, the failure report and the stale OSW removal.
   describe '.write_baseline_osw report' do
     let(:report_name) { 'baseline_report.json' }
 
@@ -606,7 +606,7 @@ RSpec.describe BOSS::Boss do
     end
   end
 
-  # Fix plan D4 logging: one planning block from the planner, then one populate block per step.
+  # Logging: one planning block from the planner, then one populate block per step.
   describe '.build_baseline_osw baseline HVAC log' do
     let(:log) { StringIO.new }
 

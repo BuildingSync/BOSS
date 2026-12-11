@@ -97,7 +97,7 @@ module BOSS
     # @param matcher [HvacConfigurationMatcher, nil] defaults to one built with allow_approximations and building_type.
     #   An injected matcher keeps its own approximation policy.
     # @param allow_approximations [Boolean] whether records BOSS accepts by policy or as an
-    #   approximation are allowed; when false they keep the mapping doc's blocking status
+    #   approximation are allowed; when false they keep their blocking status
     # @param building_type [String, nil] the standards building type BOSS passes to create_typical
     def initialize(matcher: nil, step_builder: HvacStepBuilder.new, allow_approximations: true, building_type: nil)
       @building_type = building_type.is_a?(String) ? building_type : nil
@@ -295,7 +295,7 @@ module BOSS
       @log << :notes
       blocking = results.select { |result| result.status != :match && result.blocking? }
       if !blocking.empty?
-        # Only family-level data is an L100 file by design, not a problem (fix plan D4 logging).
+        # Only family-level data is an L100 file by design, not a problem.
         level = results.all? { |result| family_level?(result) } ? :info : :warn
         fall_back!(blocking.map { |result| describe(result, result.status, result.messages) }, notes, level:)
       end
@@ -377,8 +377,8 @@ module BOSS
     end
 
     # Ends #plan with a fallback Plan, logging each reason as a detail line of the current stage.
-    # level: the fix plan's suggested rule (D4 logging, open question "level"): :info when no HVACSystem
-    # is left to plan (none in the file, or all are proposed) or the file has only family-level data
+    # level: :info when no HVACSystem is left to plan (none in the file, or all are proposed) or the
+    # file has only family-level data
     # (no Delivery, OtherHVACSystem, HeatingSource, CoolingSource or plant records, apart from
     # NoHeating and NoCooling placeholder sources); :warn otherwise, since that is when detailed
     # records exist but fail a check and someone expected detailed HVAC.
@@ -458,7 +458,7 @@ module BOSS
       if host.measure == TERMINAL_COOLING_MEASURE
         return "#{ventilation.configuration} cannot be added to #{host.configuration}: the furnace air loop already serves " \
                'every zone in scope and supplies their outdoor air, and a separate ventilation loop cannot share zones ' \
-               'with an air loop (mapping doc line 96).'
+               'with an air loop.'
       end
 
       "#{ventilation.configuration} cannot be added to zones served by #{host.configuration} air loops."

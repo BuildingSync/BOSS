@@ -385,7 +385,7 @@ RSpec.describe BOSS::HvacConfigurationMatcher do
       results = match_from(with_ventilation.call(other.call(mechanical.call('Energy recovery ventilator'))))
       expect(results.map { |r| [r.status, r.measure] }).to eq([[:match, 'hvac_ptac'], [:not_mappable, nil]])
       expect(results.last).to have_attributes(record_ids: ['O-1', 'D-V'], blocking: nil)
-      expect(results.last.messages.join).to include('Stand-alone HRV/ERV', 'row 83')
+      expect(results.last.messages.join).to include('Stand-alone HRV/ERV', 'no measure creates one')
     end
 
     ['', 'Integrated with central air distribution'].each do |integration|
@@ -469,10 +469,10 @@ RSpec.describe BOSS::HvacConfigurationMatcher do
       end
     end
 
-    it 'keeps the strict row 83 result for a restaurant when approximations are off' do
+    it 'keeps the strict no-measure result for a restaurant when approximations are off' do
       results = match_from(with_recovery.call(recovery.call), building_type: 'FullServiceRestaurant', allow_approximations: false)
       expect(results.last).to have_attributes(status: :not_mappable, blocking: nil)
-      expect(results.last.messages.join).to include('row 83')
+      expect(results.last.messages.join).to include('no buildingsync-measures-gem measure')
     end
 
     it 'reports local-air recovery as not mappable' do
@@ -511,11 +511,11 @@ RSpec.describe BOSS::HvacConfigurationMatcher do
       end
     end
 
-    it 'reports row 83, not a control-property conflict, for recovery with DCV when approximations are off' do
+    it 'reports the missing measure, not a control-property conflict, for recovery with DCV when approximations are off' do
       dcv = '<DemandControlVentilation>true</DemandControlVentilation>'
       results = match_from(with_recovery.call(recovery.call(extra: dcv)), allow_approximations: false)
       expect(results.last.status).to eq(:not_mappable)
-      expect(results.last.messages.join).to include('row 83')
+      expect(results.last.messages.join).to include('no buildingsync-measures-gem measure')
     end
 
     it 'keeps a makeup-air source blocking on recovery, with its own reason' do
@@ -537,7 +537,7 @@ RSpec.describe BOSS::HvacConfigurationMatcher do
       expect(results.first).to have_attributes(status: :match, measure: 'hvac_packaged_rooftop_heat_pump')
       expect(results.last).to have_attributes(status: :missing_input, blocking: false, basis: :policy,
                                               configuration: 'Economizer-only delivery', record_ids: ['E-1', 'D-1'])
-      expect(results.last.messages.join).to include("read as D-1's controls", 'line 95')
+      expect(results.last.messages.join).to include("read as D-1's controls", 'an extra delivery mechanism is rejected')
     end
 
     it 'blocks an economizer-only delivery when approximations are off, saying how to fix the file' do
@@ -617,7 +617,7 @@ RSpec.describe BOSS::HvacConfigurationMatcher do
       extra.reduce(xml) { |acc, (id, body)| acc.sub('</OtherHVACSystems>', "<OtherHVACSystem ID=\"#{id}\">#{body}</OtherHVACSystem></OtherHVACSystems>") }
     end
 
-    it 'gives several row 89 records on one conditioned delivery one note each, without a shared-link conflict' do
+    it 'gives several untyped or None ventilation records on one conditioned delivery one note each, without a shared-link conflict' do
       untyped = '<MechanicalVentilation><VentilationRate>500</VentilationRate></MechanicalVentilation>'
       xml = add_others.call(other.call(mechanical.call('None'), links: conditioning_link),
                             ['O-2', "<OtherHVACType>#{untyped}</OtherHVACType><Integration>Stand-alone</Integration>#{conditioning_link}"])
@@ -626,14 +626,14 @@ RSpec.describe BOSS::HvacConfigurationMatcher do
       expect(notes.call(results)).to eq([[:no_hvac, :doc], [:missing_input, :doc]])
     end
 
-    it 'blocks VentilationType None on a ventilation delivery another record owns (doc row 89 needs a conditioned delivery)' do
+    it 'blocks VentilationType None on a ventilation delivery another record owns (None needs a conditioned delivery)' do
       xml = add_others.call(other.call(mechanical.call('Dedicated outdoor air system')),
                             ['O-2', "<OtherHVACType>#{mechanical.call('None')}</OtherHVACType><Integration>Stand-alone</Integration>" \
                                     '<LinkedDeliveryIDs><LinkedDeliveryID IDref="D-V"/></LinkedDeliveryIDs>'])
       results = match_from(with_ventilation.call(xml))
       expect(results.map { |r| [r.status, r.measure] }).to eq([[:match, 'hvac_ptac'], [:match, 'hvac_doas'], [:conflicting_input, nil]])
       expect(results.last.blocking?).to be true
-      expect(results.last.messages.join).to include('only unconditioned ventilation deliveries (D-V)', 'row 89')
+      expect(results.last.messages.join).to include('only unconditioned ventilation deliveries (D-V)', 'needs at least one conditioned delivery')
     end
 
     it 'words an unlinked integrated note without naming linked deliveries' do
@@ -693,7 +693,7 @@ RSpec.describe BOSS::HvacConfigurationMatcher do
                                                               '</VentilationControlMethod></VentilationControlMethods>',
                                               'MV/VentilationControlMethods must be absent']
     }.each do |label, (type, extra, message)|
-      it "keeps doc rows 60-61 blocking for a stand-alone #{label}" do
+      it "keeps the control-property guards blocking for a stand-alone #{label}" do
         mv = "<MechanicalVentilation><VentilationType>#{type}</VentilationType>#{extra}</MechanicalVentilation>"
         results = match_from(with_ventilation.call(other.call(mv)))
         expect(results.last.status).to eq(:conflicting_input)
@@ -731,7 +731,7 @@ RSpec.describe BOSS::HvacConfigurationMatcher do
                                                                            integration: 'Integrated with central air distribution')
       results = match_from(with_ventilation.call(record))
       expect(results.last).to have_attributes(status: :conflicting_input, blocking: nil)
-      expect(results.last.messages.join).to include('row 88')
+      expect(results.last.messages.join).to include('cannot be integrated with the linked deliveries')
     end
 
     it 'keeps an integrated ERV on the recovery rules instead of an integrated-outdoor-air note' do
@@ -755,7 +755,7 @@ RSpec.describe BOSS::HvacConfigurationMatcher do
       body = with_ventilation.call(other.call(untyped)).sub("<DeliveryType>#{single_zone_cav}</DeliveryType>", '')
       results = match_from(body)
       expect(results.last).to have_attributes(status: :missing_input, blocking: nil)
-      expect(results.last.messages.join).to include('row 87')
+      expect(results.last.messages.join).to include('marks them as having no HVAC')
     end
 
     it 'blocks a None record linking both explicitly unconditioned and conditioned deliveries' do
@@ -789,7 +789,7 @@ RSpec.describe BOSS::HvacConfigurationMatcher do
     it 'marks ComStock recovery as a policy match, and not mappable when approximations are off' do
       body = with_recovery.call(recovery.call)
       expect(match_from(body).last).to have_attributes(status: :match, basis: :policy)
-      expect(match_from(body).last.messages.join).to include('row 83')
+      expect(match_from(body).last.messages.join).to include('which buildingsync-measures-gem does not provide')
       strict = match_from(body, allow_approximations: false)
       expect(strict.map(&:status)).to eq([:match, :not_mappable])
       expect(strict.last.blocking?).to be true
