@@ -253,19 +253,27 @@ class OSWArgPopulator
     BOSS.BOSS_logger.info("")
   end
 
+  # Plug load density (W/ft2) above which BOSS warns that WeightedAverageLoad may be in the wrong unit
+  PLUG_LOAD_DENSITY_WARNING = 10
+  # Highest epd (W/ft2) set_electric_equipment_loads_by_epd accepts; above it the measure fails the run
+  EPD_MEASURE_LIMIT = 50
+
   def self.populate_set_electric_equipment_loads_by_epd_args(osw, bsync_reader)
     BOSS.BOSS_logger.info("+++++ populating measure set_electric_equipment_loads_by_epd ++++++++++++++")
     set_measure_argument = step_argument_setter(osw, "set_electric_equipment_loads_by_epd")
 
-    # skip if no total_weighted_average_load or no usable floor area
+    # skip if no plug load density
     BOSS.BOSS_logger.info("|\t- gathering measure requirements...")
-    BOSS.BOSS_logger.info("|\t|\t- getting total weighted average load...")
-    total_weighted_average_load = bsync_reader.get_total_weighted_average_load
-    BOSS.BOSS_logger.info("|\t|\t  total weighted average load: #{total_weighted_average_load}")
-    BOSS.BOSS_logger.info("|\t|\t- getting total floor area...")
-    floor_area = bsync_reader.get_total_floor_area(num_indent=3)
-    BOSS.BOSS_logger.info("|\t|\t  total floor area: #{floor_area}")
-    if total_weighted_average_load.nil? || total_weighted_average_load == 0 || floor_area.nil? || floor_area <= 0
+    BOSS.BOSS_logger.info("|\t|\t- getting plug load density...")
+    plug_load_density = bsync_reader.get_plug_load_density
+    BOSS.BOSS_logger.info("|\t|\t  plug load density: #{plug_load_density} W/ft2")
+    if !plug_load_density.nil? && plug_load_density > EPD_MEASURE_LIMIT
+      BOSS.BOSS_logger.warn("|\t  plug load density #{plug_load_density.round(2)} W/ft2 is above the measure's limit of " \
+                            "#{EPD_MEASURE_LIMIT} W/ft2, so the template EPD is kept; WeightedAverageLoad is in W/ft2, " \
+                            "so check the file's values")
+      plug_load_density = nil
+    end
+    if plug_load_density.nil? || plug_load_density <= 0
       BOSS.BOSS_logger.info("|\t  measure requirements unmet. Skippping.")
       BOSS.BOSS_logger.info("+++++++++++++++++++++++++++++++++++ skipped. ++++++++++++++++++++++++++++++++++++++++")
       BOSS.BOSS_logger.info("")
@@ -279,8 +287,13 @@ class OSWArgPopulator
     # space_type "entire building"
     # epd
     BOSS.BOSS_logger.info("|\t- setting arg 'epd'...")
-    epd = total_weighted_average_load / floor_area
+    # WeightedAverageLoad is already W/ft2, the unit the measure's epd takes
+    epd = plug_load_density
     BOSS.BOSS_logger.info("|\t  set to #{epd}")
+    if epd > PLUG_LOAD_DENSITY_WARNING
+      BOSS.BOSS_logger.warn("|\t  plug load density #{epd.round(2)} W/ft2 is above #{PLUG_LOAD_DENSITY_WARNING} W/ft2; " \
+                            "WeightedAverageLoad is in W/ft2, so check the file's values")
+    end
     set_measure_argument.call("epd", epd)
     # material_cost
     # demolition_cost

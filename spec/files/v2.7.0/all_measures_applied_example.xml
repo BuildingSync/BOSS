@@ -111,10 +111,11 @@
         </auc:FenestrationSystems>
 
         <!-- set_electric_equipment_loads_by_epd:
-             WeightedAverageLoad in W; EPD = 15,000 W / 15,000 ft2 = 1.0 W/ft2 -->
+             WeightedAverageLoad is a density in W/ft2; with no LinkedPremises it covers the whole
+             building, so EPD = 1.0 W/ft2 -->
         <auc:PlugLoads>
           <auc:PlugLoad ID="PlugLoad-1">
-            <auc:WeightedAverageLoad>15000</auc:WeightedAverageLoad>
+            <auc:WeightedAverageLoad>1.0</auc:WeightedAverageLoad>
           </auc:PlugLoad>
         </auc:PlugLoads>
 
