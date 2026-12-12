@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 230" width="400" height="230" role="img" aria-labelledby="ptacl100-title">
+<title id="ptacl100-title">L100 PTAC: each zone has a PTAC with a gas heating coil and no outdoor air; there is no air loop</title>
+<style>
+text{font-family:"Libre Franklin",system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+</style>
+<rect x="0" y="0" width="400" height="230" fill="#fff6f2"/>
+<rect x="10" y="30" width="380" height="160" rx="8" fill="none" stroke="#1a1817" stroke-width="1.5"/>
+<text x="24" y="54" font-size="14" font-weight="600" fill="#1a1817">Zone (× 4)</text>
+<rect x="150" y="70" width="200" height="96" rx="8" fill="#f9d3dc" stroke="#990f3d" stroke-width="1.5"/>
+<text x="250" y="92" text-anchor="middle" font-size="14" font-weight="600" fill="#990f3d">PTAC</text>
+<text x="250" y="112" text-anchor="middle" font-size="13" fill="#1a1817">DX cooling · cycling fan</text>
+<rect x="166" y="124" width="168" height="28" rx="5" fill="#990f3d"/>
+<text x="250" y="143" text-anchor="middle" font-size="13" font-weight="600" fill="#ffe3dc">heating coil: gas</text>
+<text x="24" y="100" font-size="13" fill="#1a1817">outdoor air</text>
+<line x1="24" y1="110" x2="130" y2="110" stroke="#5e534e" stroke-width="2" stroke-dasharray="4 4"/>
+<line x1="118" y1="100" x2="138" y2="120" stroke="#990f3d" stroke-width="2.5"/><line x1="138" y1="100" x2="118" y2="120" stroke="#990f3d" stroke-width="2.5"/>
+<text x="24" y="132" font-size="12.5" fill="#990f3d">PTAC OA = 0</text>
+<text x="10" y="215" font-size="12.5" fill="#5e534e">No air loops. No outdoor air reaches the zones.</text>
+</svg>
