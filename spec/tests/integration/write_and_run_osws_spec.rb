@@ -190,13 +190,13 @@ RSpec.describe 'BOSS' do
                    .find { |value| value[:name] == 'hvac_number_of_loops_affected' }
         created = steps['apply_hvac_topology_to_zone_scope'][:result][:step_final_condition][/Created (\d+) PSZ-HP loops/, 1]
         # Equality holds only because this fixture (MediumOffice, San Francisco 3C) has no 90.1-required
-        # ERV and no kitchen or dining zones; elsewhere ComStock skips those loops. D5 will report it.
+        # ERV and no kitchen or dining zones; elsewhere ComStock skips those loops.
         expect(affected[:value]).to eq(created.to_i)
         existing = steps['upgrade_hvac_exhaust_air_energy_or_heat_recovery'][:result][:step_initial_condition]
                    .to_s[/(\d+) already have heat exchangers/, 1].to_i
         model = OpenStudio::Model::Model.load(File.join(output_path, 'baseline', 'in.osm')).get
         exchangers = model.getHeatExchangerAirToAirSensibleAndLatents
-        # One exchanger per loop: catches a second sizing pass adding duplicates (D2).
+        # One exchanger per loop: catches a second sizing pass adding duplicates.
         expect(exchangers.size).to eq(affected[:value] + existing)
         exchangers.each do |hx|
           # The audited ERV retains latent recovery even though ComStock initially picks an HRV in 3C.
