@@ -142,6 +142,8 @@ To check which HVAC path any write took, see [Which HVAC path did a run take?](#
 
 ## How the baseline is built
 
+For a side-by-side walkthrough of the two paths, with diagrams and worked examples, see [L100 and L200 baseline paths](docs/L100-and-L200-paths.md).
+
 Here L100 and L200 mean family-level HVAC records (`PrincipalHVACSystemType`) and detailed ones (Delivery, HeatingSource, CoolingSource, plant and OtherHVACSystem records), not an ASHRAE Standard 211 audit level. What L200 covers today: HVAC only. The rest of the baseline is built as on the L100 path (see [Baseline steps and the BuildingSync data they read](#baseline-steps-and-the-buildingsync-data-they-read)): a bar from the file's floor area and stories; prototype envelope, schedules, thermostats and service hot water; lighting, plug loads and windows from the file when it has the data.
 
 ### Baseline steps and the BuildingSync data they read
