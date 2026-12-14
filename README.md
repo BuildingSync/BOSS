@@ -41,6 +41,30 @@ BuildingSync OpenStudio Simulator (BOSS) takes in BuildingSync files, creates Op
     bundle exec rake measures:list_external
     ```
 
+## OpenStudio compatibility version
+
+| OpenStudio Version | BuildingSync Version | BOSS Version | Ruby Version |
+|-------------------|---------------|----------|----------|
+| 3.10  | 2.7.0 | 0.1.0 | 3.2.2 |
+
+## External measure repositories
+
+The shipped manifest lives at [config/external_measure_repos.yml](config/external_measure_repos.yml) and is preconfigured with:
+
+- local measure roots: `lib/measures` (first in precedence)
+- external repository: comstock (`measures` and `resources/measures`), pinned to commit `393de7bf`; later revisions of its recovery measure require the `comstock-typical` gem, which BOSS does not bundle
+- external repository: [buildingsync-measures-gem](https://github.com/BuildingSync/buildingsync-measures-gem) (`lib/measures`), pinned to a commit on its `develop` branch until the gem has a release. To develop against a local checkout, replace its `url`/`ref` with `local_path`, relative to `config/` (for example `local_path: ../../buildingsync-measures-gem`). BOSS uses that checkout as it is and does not check its commit.
+
+Each `ref` can be a release tag, a full 40-character commit SHA, or a branch. Prefer a release tag, or a full commit SHA when no release exists; a branch can change between installs, so the same inputs can produce a different baseline. Short SHAs are rejected. Repositories with `url`/`ref` are installed under `vendor/external_measures/<name>`.
+
+Measure path precedence is:
+
+1. local measure roots from [config/external_measure_repos.yml](config/external_measure_repos.yml)
+2. gem-provided measure directories
+3. external non-gem repository measure roots from [config/external_measure_repos.yml](config/external_measure_repos.yml)
+
+The generated `in.osw` will include these paths in order under `measure_paths`.
+
 ## Quick start
 
 From the repository root, write a baseline OSW for a BuildingSync fixture already in the repo:
@@ -367,30 +391,6 @@ While `write_baseline_osw` runs, BOSS logs to standard output. The HVAC decision
 - `baseline/baseline_report.json` has `hvac.status` `topology` or `fallback` (see [baseline/baseline_report.json](#baselinebaseline_reportjson)).
 
 To fail instead of falling back, add `--require-detailed hvac` (see [Options](#options) and the [strict CLI example](#example-require-detailed-hvac-no-approximations)).
-
-## External measure repositories
-
-The shipped manifest lives at [config/external_measure_repos.yml](config/external_measure_repos.yml) and is preconfigured with:
-
-- local measure roots: `lib/measures` (first in precedence)
-- external repository: comstock (`measures` and `resources/measures`), pinned to commit `393de7bf`; later revisions of its recovery measure require the `comstock-typical` gem, which BOSS does not bundle
-- external repository: [buildingsync-measures-gem](https://github.com/BuildingSync/buildingsync-measures-gem) (`lib/measures`), pinned to a commit on its `develop` branch until the gem has a release. To develop against a local checkout, replace its `url`/`ref` with `local_path`, relative to `config/` (for example `local_path: ../../buildingsync-measures-gem`). BOSS uses that checkout as it is and does not check its commit.
-
-Each `ref` can be a release tag, a full 40-character commit SHA, or a branch. Prefer a release tag, or a full commit SHA when no release exists; a branch can change between installs, so the same inputs can produce a different baseline. Short SHAs are rejected. Repositories with `url`/`ref` are installed under `vendor/external_measures/<name>`.
-
-Measure path precedence is:
-
-1. local measure roots from [config/external_measure_repos.yml](config/external_measure_repos.yml)
-2. gem-provided measure directories
-3. external non-gem repository measure roots from [config/external_measure_repos.yml](config/external_measure_repos.yml)
-
-The generated `in.osw` will include these paths in order under `measure_paths`.
-
-## OpenStudio compatibility version
-
-| OpenStudio Version | BuildingSync Version | BOSS Version | Ruby Version |
-|-------------------|---------------|----------|----------|
-| 3.10  | 2.7.0 | 0.1.0 | 3.2.2 |
 
 ## Tests
 
