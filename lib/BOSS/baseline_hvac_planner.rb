@@ -38,7 +38,7 @@ module BOSS
   # Every step-builder step resolves to all model zones, so a topology plan allows one
   # conditioning configuration plus, only when it builds no air loop (Result#air_loop nil), one
   # ventilation configuration (DOAS create rejects zones already on an air loop).
-  # Results with the same measure and measure arguments are one configuration.
+  # Results can merge only if the measure, arguments, water plants and shared air system agree.
   # Premises that cover the modeled building count as that Building (PremisesScope).
   class BaselineHvacPlanner
     SIZING_MEASURE = 'apply_standard_hvac_sizing_and_efficiency'
@@ -140,9 +140,7 @@ module BOSS
     end
 
     # The measure elements that name a system as proposed.
-    PROPOSED_REFS_XPATH = "//*[local-name()='Measure']/*[local-name()='TypeOfMeasure']//" \
-                          "*[local-name()='AlternativeSystemReplacement' or local-name()='ModifiedSystem' or " \
-                          "local-name()='AlternativeSystemAdded']"
+    PROPOSED_REFS_XPATH = HvacConfigurationMatcher::PROPOSED_REFS_XPATH
     # Records inside an HVACSystem that a measure can name as proposed. exclude_proposed leaves out only
     # whole HVACSystems, so a proposed one of these in a planned HVACSystem makes the plan fall back.
     PROPOSED_RECORD_PATHS = { 'Delivery' => 'HeatingAndCoolingSystems/Deliveries/Delivery',
@@ -223,7 +221,7 @@ module BOSS
 
     # A Delivery or OtherHVACSystem that a measure names as proposed, inside an HVACSystem the plan
     # keeps: planning that HVACSystem would build the proposed record into the baseline. Proposed
-    # HeatingSource, CoolingSource and plant records are not checked.
+    # Local sources and plants are not checked here. The matcher disallows borrowing a proposed plant.
     # @return [Array<String>] one fallback reason per such record
     def proposed_record_problems(hvac_systems, include_system_ids, exclude_system_ids)
       refs = REXML::XPath.match(hvac_systems.document, self.class::PROPOSED_REFS_XPATH)
@@ -302,16 +300,41 @@ module BOSS
       results.select { |result| result.status == :match }
     end
 
-    # Stage: split off recovery matches; group the rest by measure and measure arguments, merging each
-    # group's premises; split the groups into conditioning and ventilation.
+    # A call can build only one of each hydronic loop and one shared air handler. Packaged DX
+    # condensers and per-zone equipment, on the other hand, can differ between deliveries.
+    def physical_identity(result)
+      identity = (result.plant_ids || {}).except(:dx_condenser)
+      if result.air_loop&.dig(:layout) == :shared
+        # VAV deliveries on one cooling source share an AHU. For paired central furnaces
+        # the matcher already enforces one furnace within each HVACSystem.
+        source = result.group_key&.first == :cooling_source ? result.group_key.last : nil
+        identity[:air_system] = [result.hvac_system_id, source].compact.join('/')
+      end
+      identity
+    end
+
+    # Stage: split off recovery matches; preserve physical identities before merging premises.
     def group(matches, document, building)
       recovery, grouped = matches.partition { |result| result.measure == RECOVERY_MEASURE }
-      groups = grouped.group_by { |result| [result.measure, result.measure_arguments || {}] }.values
+      groups = grouped.group_by { |result| [result.measure, result.measure_arguments || {}, physical_identity(result)] }.values
                       .map { |members| merge(members, document, building) }
       ventilation, conditioning = groups.partition { |result| VENTILATION_MEASURES.include?(result.measure) }
       recovery_scope = recovery.empty? ? nil : merge(recovery, document, building)
       log_groups(conditioning, ventilation, recovery_scope)
       Groups.new(grouped:, conditioning:, ventilation:, recovery:, recovery_scope:)
+    end
+
+    def identity_problems(members)
+      identities = members.map { |r| physical_identity(r) }
+      identities.flat_map(&:keys).uniq.filter_map do |kind|
+        ids = identities.map { |identity| identity[kind] }.uniq
+        next if ids.size < 2
+
+        systems = members.map(&:hvac_system_id).uniq.join(', ')
+        label = kind.to_s.tr('_', ' ')
+        "#{members.first.measure} in HVACSystems #{systems} needs distinct #{label}s (#{ids.map { |id| id || 'unspecified' }.join(', ')}); " \
+          "one topology step would merge them. Separate zone binding is required."
+      end
     end
 
     # Stage: whole-building premises are the modeled building, the configurations fit the zone scope,
@@ -332,6 +355,9 @@ module BOSS
       elsif conditioning.length > 1
         problems << "Expected one conditioning configuration, found #{conditioning.length}; " \
                     'zone-level binding is not supported.'
+        groups.grouped.group_by { |r| [r.measure, r.measure_arguments || {}] }.each_value do |members|
+          problems.concat(identity_problems(members)) if members.size > 1
+        end
       end
       problems << "Expected at most one ventilation configuration, found #{ventilation.length}." if ventilation.length > 1
       if !ventilation.empty? && conditioning.length == 1 && !conditioning.first.air_loop.nil?

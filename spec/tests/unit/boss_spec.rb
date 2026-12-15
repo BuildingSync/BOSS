@@ -346,6 +346,40 @@ RSpec.describe BOSS::Boss do
     end
 
     describe 'require_detailed' do
+      it 'writes a detailed hot-water PTAC workflow with a separate plant-only owner' do
+        source = File.join(BOSS_SPEC_FILES_DIR, 'v2.7.0', 'l200_hvac', 'l200_ptac_hot_water_coil.xml')
+        doc = REXML::Document.new(File.read(source))
+        systems = REXML::XPath.first(doc, "//*[local-name()='HVACSystems']")
+        plants = REXML::XPath.first(systems, ".//*[local-name()='Plants']")
+        systems.add_element('HVACSystem', 'ID' => 'Shared-heat').add_element(plants.remove)
+        Dir.mktmpdir do |output_dir|
+          xml = File.join(output_dir, 'remote.xml')
+          File.write(xml, doc.to_s)
+          described_class.write_baseline_osw(xml, output_dir, openstudio_weather_file_path, ASHRAE90_1, require_detailed: ['hvac'])
+          expect(read_report(output_dir).dig('hvac', 'status')).to eq('topology')
+          osw = JSON.parse(File.read(File.join(output_dir, 'baseline', 'in.osw')))
+          topology = osw['steps'].map { |s| s['arguments'] }.find { |args| args['topology_measure'] }
+          expect(topology['topology_measure']).to eq('hvac_heating_with_terminal_cooling')
+          expect(JSON.parse(topology['topology_arguments_json'])).to include('heating_source' => 'hot_water_ptac_coil')
+        end
+      end
+
+      it 'does not write a runnable strict workflow that would combine separate gas boilers' do
+        source = File.join(BOSS_SPEC_FILES_DIR, 'v2.7.0', 'l200_hvac', 'l200_ptac_hot_water_coil.xml')
+        body = File.read(source)
+        twin = body[%r{<HVACSystem ID=.*?</HVACSystem>}m].gsub(/(HVACSystem|HeatingPlant|HeatingSource|CoolingSource|Delivery)-1/, '\1-2')
+        Dir.mktmpdir do |output_dir|
+          xml = File.join(output_dir, 'two-plants.xml')
+          File.write(xml, body.sub('</HVACSystems>', "#{twin}</HVACSystems>"))
+          expect { described_class.write_baseline_osw(xml, output_dir, openstudio_weather_file_path, ASHRAE90_1, require_detailed: ['hvac']) }
+            .to raise_error(BOSS::BaselineError, /distinct heating plants/)
+          report = read_report(output_dir)
+          expect(report['outcome']).to eq('failed')
+          expect(report.dig('hvac', 'messages').join).to include('HeatingPlant-1', 'HeatingPlant-2')
+          expect(File.exist?(File.join(output_dir, 'baseline', 'in.osw'))).to be(false)
+        end
+      end
+
       it 'names a proposed OtherHVACSystem inside a planned HVACSystem, and its measure, in the error and the report' do
         erv_path = File.join(BOSS_SPEC_FILES_DIR, 'v2.7.0', 'Example_ASHRAE_L2_Report_l200_erv.xml')
         added = '<auc:TypeOfMeasure><auc:Additions><auc:Addition><auc:AlternativeSystemAdded IDref="OtherHVACSystemType-45022180"/>' \
