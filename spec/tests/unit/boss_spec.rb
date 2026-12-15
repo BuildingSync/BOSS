@@ -80,13 +80,13 @@ RSpec.describe BOSS::Boss do
         measure_dir_name: 'create_bar_from_building_type_ratios',
         arguments: {
           __SKIP__: false, bldg_type_a: 'RetailStandalone', total_bldg_floor_area: 69452.0, floor_height: 0.0,
-          num_stories_above_grade: 1.0, num_stories_below_grade: 0.0, template: 'DOE Ref 1980-2004',
+          num_stories_above_grade: 1.0, num_stories_below_grade: 0.0, template: '90.1-2004',
           ns_to_ew_ratio: 3.6732677131179763, story_multiplier_method: 'None'
         }
       },
       {
         measure_dir_name: 'create_typical_building_from_model',
-        arguments: { __SKIP__: false, template: 'DOE Ref 1980-2004', system_type: 'Inferred', add_swh: true, add_hvac: true, use_upstream_args: false }
+        arguments: { __SKIP__: false, template: '90.1-2004', system_type: 'Inferred', add_swh: true, add_hvac: true, use_upstream_args: false }
       },
       { measure_dir_name: 'SetLightingLoadsByLPD', arguments: { __SKIP__: true } },
       { measure_dir_name: 'set_electric_equipment_loads_by_epd', arguments: { __SKIP__: true } },
@@ -259,7 +259,7 @@ RSpec.describe BOSS::Boss do
         expect(report.keys).to eq ['report_version', 'outcome', 'input', 'settings', 'hvac']
         expect(report.values_at('report_version', 'outcome')).to eq [1, 'written']
         expect(report['input']).to eq('path' => xml_path, 'sha256' => Digest::SHA256.file(xml_path).hexdigest)
-        expect(report['settings']).to eq('standard_version' => ASHRAE90_1, 'template' => 'DOE Ref 1980-2004',
+        expect(report['settings']).to eq('standard_version' => ASHRAE90_1, 'template' => '90.1-2004',
                                          'epw_path' => File.expand_path(openstudio_weather_file_path),
                                          'require_detailed' => [], 'allow_approximations' => true)
         expect(report['hvac'].keys).to eq ['status', 'steps', 'messages', 'notes']
