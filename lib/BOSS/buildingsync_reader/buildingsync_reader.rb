@@ -692,7 +692,7 @@ module BOSS
 
 
     def get_air_infiltration_value
-      air_infiltration_system = _get_systems(
+      air_infiltration_system = _get_baseline_systems(
         system_name="Air Infiltration",
         system_path="#{@ns}AirInfiltrationSystems/#{@ns}AirInfiltrationSystem"
       ).first

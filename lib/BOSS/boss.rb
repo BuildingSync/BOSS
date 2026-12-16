@@ -150,12 +150,12 @@ module BOSS
       add_hvac_reason = hvac_plan.topology? ? 'HVAC from detailed records; see planning block' : 'fallback; see planning block'
       OSWArgPopulator::populate_create_typical_building_from_model_args(baseline_osw, bsync_reader,
                                                                         add_hvac: !hvac_plan.topology?, add_hvac_reason:)
+      OSWArgPopulator::populate_set_infiltration_by_ach_args(baseline_osw, bsync_reader)
       hvac_plan.steps.each { |step| OSWArgPopulator.populate_planned_hvac_step(baseline_osw, step) } if hvac_plan.topology?
 
       OSWArgPopulator::populate_set_lighting_loads_by_LPD_args(baseline_osw, bsync_reader)
       OSWArgPopulator::populate_set_electric_equipment_loads_by_epd_args(baseline_osw, bsync_reader)
       OSWArgPopulator::populate_replace_baseline_windows_args(baseline_osw, bsync_reader)
-      OSWArgPopulator::populate_set_infiltration_by_ach_args(baseline_osw, bsync_reader)
 
       OSWArgPopulator::populate_openstudio_results_args(baseline_osw, bsync_reader)
 

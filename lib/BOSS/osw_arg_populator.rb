@@ -362,8 +362,7 @@ class OSWArgPopulator
 
   def self.populate_set_infiltration_by_ach_args(osw, bsync_reader)
     BOSS.BOSS_logger.info("+++++++++++++++++++++ populating measure set_infiltration_by_ach +++++++++++++++++++++")
-    osw[:steps].append({"measure_dir_name": "set_infiltration_by_ach", "arguments": {}})
-    set_measure_argument = lambda {| key, value | OpenStudio::Extension.set_measure_argument(osw, "set_infiltration_by_ach", key, value) }
+    set_measure_argument = step_argument_setter(osw, "set_infiltration_by_ach")
 
     BOSS.BOSS_logger.info("|\t- gathering measure requirements...")
     BOSS.BOSS_logger.info("|\t|\t- getting air infiltration value...")
