@@ -13,31 +13,15 @@ local_measure_roots:
 # For each repo:
 # - name: local checkout folder name under vendor/external_measures
 # - url: git repository URL
-# - ref: what to check out: a release tag, a full 40-character commit SHA, or a branch.
-#   Prefer a release tag, or a full commit SHA when there is no release yet. A branch can
-#   move under us, so the same BOSS commit and XML could produce a different baseline from
-#   one install to the next. Use a branch only temporarily, during development. Short SHAs
-#   do not work: install fetches the ref by name with `git fetch --depth 1 origin <ref>`.
-#   rake measures:install_external checks out the ref again on every run.
-# - local_path (instead of url/ref): existing local checkout, relative to this file.
-#   BOSS uses it in place and never runs Git against it; a missing path is an error.
+# - ref: pinned tag/branch/commit to checkout
 # - measure_roots: one or more paths inside the repo that contain measure directories
 #
 
-# Every baseline OSW lists these repos (both HVAC paths), so writing any baseline needs them
-# installed at their pinned commits.
+# The below measures are needed for the BOSS L200 workflow.
 repos:
   - name: comstock
     url: https://github.com/NatLabRockies/comstock.git
-    # Pinned: later revisions require the comstock-typical gem in
-    # upgrade_hvac_exhaust_air_energy_or_heat_recovery, which BOSS does not bundle.
-    ref: 393de7bf86479537f42ea36c91dd2ec7ae1259ea
+    ref: main
     measure_roots:
       - measures
       - resources/measures
-
-  - name: buildingsync-measures
-    url: https://github.com/BuildingSync/buildingsync-measures-gem.git
-    ref: develop
-    measure_roots:
-      - lib/measures
