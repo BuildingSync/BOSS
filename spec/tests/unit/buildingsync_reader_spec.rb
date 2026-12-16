@@ -328,6 +328,71 @@ RSpec.describe 'BuildingSyncReader' do
   end
 
   describe 'get_principal_HVAC_system_type should' do
+    def principal_type(*types)
+      systems = types.each_with_index.map do |type, i|
+        principal = type ? "<PrincipalHVACSystemType>#{type}</PrincipalHVACSystemType>" : ''
+        "<HVACSystem ID=\"HVACSystem-#{i + 1}\">#{principal}</HVACSystem>"
+      end
+      doc = REXML::Document.new wrap_in_systems("<HVACSystems>#{systems.join}</HVACSystems>")
+      BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).get_principal_HVAC_system_type
+    end
+
+    it 'map the first principal type' do
+      expect(principal_type(nil, 'Packaged Terminal Heat Pump', 'Packaged Rooftop Air Conditioner')).to eq 'PTHP'
+    end
+
+    it 'skip types that have no system_type choice, such as a DOAS listed first' do
+      expect(principal_type('Dedicated Outdoor Air System', 'Packaged Terminal Heat Pump')).to eq 'PTHP'
+      expect(principal_type('Ventilation Only', 'Chilled Beam', 'Other', 'Warm Air Furnace')).to eq 'Forced air furnace'
+      expect(principal_type('Not a BuildingSync type', 'VRF Terminal Unit')).to eq 'VRF'
+    end
+
+    it 'return nil when no type has a system_type choice' do
+      expect(principal_type('Dedicated Outdoor Air System')).to be_nil
+      expect(principal_type(nil)).to be_nil
+      expect(principal_type).to be_nil
+    end
+  end
+
+  describe 'get_hvac_systems_xml should' do
+    def reader_for(file_name)
+      path = File.expand_path("../../files/v2.7.0/#{file_name}", __dir__)
+      doc = REXML::Document.new(File.read(path), ignore_whitespace_nodes: :all)
+      BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+    end
+
+    it 'return the facility HVACSystems element' do
+      hvac_systems = reader_for('example-smalloffice-level2.xml').get_hvac_systems_xml
+      expect(hvac_systems.name).to eq 'HVACSystems'
+      expect(hvac_systems.elements.to_a.map(&:name).uniq).to eq ['HVACSystem']
+    end
+
+    it 'return nil when the facility has no HVACSystems' do
+      reader = BOSS::BuildingSyncReader.new(REXML::Document.new(wrap_in_site('')), nil, ASHRAE90_1)
+      expect(reader.get_hvac_systems_xml).to be_nil
+    end
+  end
+
+  describe 'building_xml should' do
+    def parse(path) = REXML::Document.new(File.read(path), ignore_whitespace_nodes: :all)
+
+    it 'return the first Building element' do
+      doc = parse(File.expand_path('../../files/v2.7.0/example-smalloffice-level2.xml', __dir__))
+      reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+      expect(reader.building_xml).to equal REXML::XPath.first(doc, "//*[local-name()='Building']")
+    end
+
+    it 'agree with PremisesScope.modeled_building on every v2.7.0 example' do
+      require 'BOSS/premises_scope'
+      paths = Dir.glob(File.expand_path('../../files/v2.7.0/**/*.xml', __dir__)).sort
+                 .reject { |path| File.basename(path) == 'Example - Invalid Schema.xml' }
+      expect(paths).not_to be_empty
+      disagreeing = paths.reject do |path|
+        doc = parse(path)
+        BOSS::PremisesScope.modeled_building(doc)&.element.equal?(BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).building_xml)
+      end
+      expect(disagreeing).to eq []
+    end
   end
 
   describe 'get_total_installed_power should' do
@@ -421,8 +486,8 @@ RSpec.describe 'BuildingSyncReader' do
     end
   end
 
-  describe 'get_total_weighted_average_load should' do
-    it "sum weighted average load" do
+  describe 'get_plug_load_density should' do
+    it "add up plug loads with no LinkedPremises, which all cover the whole building" do
       # Set Up
       doc = REXML::Document.new wrap_in_systems(<<~XML)
         <PlugLoads>
@@ -439,7 +504,7 @@ RSpec.describe 'BuildingSyncReader' do
       buidingsync_reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
 
       # Assert
-      expect(buidingsync_reader.get_total_weighted_average_load).to eq 5
+      expect(buidingsync_reader.get_plug_load_density).to eq 5
     end
 
     it "return nil if any plugload has nil WeightedAverageLoad" do
@@ -461,7 +526,7 @@ RSpec.describe 'BuildingSyncReader' do
       buidingsync_reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
 
       # Assert
-      expect(buidingsync_reader.get_total_weighted_average_load).to eq nil
+      expect(buidingsync_reader.get_plug_load_density).to eq nil
     end
 
     it "return nil if no plug loads" do
@@ -472,7 +537,7 @@ RSpec.describe 'BuildingSyncReader' do
       buidingsync_reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
 
       # Assert
-      expect(buidingsync_reader.get_total_weighted_average_load).to eq nil
+      expect(buidingsync_reader.get_plug_load_density).to eq nil
     end
 
     it "return nil if no WeightedAverageLoad" do
@@ -490,7 +555,337 @@ RSpec.describe 'BuildingSyncReader' do
       buidingsync_reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
 
       # Assert
-      expect(buidingsync_reader.get_total_weighted_average_load).to eq nil
+      expect(buidingsync_reader.get_plug_load_density).to eq nil
+    end
+  end
+
+  describe 'get_plug_load_density with LinkedPremises should' do
+    # A Building with two Sections and the given PlugLoads. Pass nil for an area to leave its FloorAreas out.
+    def reader_with_sections(plug_loads, building_area: 4000, section_areas: { 'Section-A' => 1000, 'Section-B' => 3000 })
+      floor_areas = lambda do |area|
+        area.nil? ? '' : "<FloorAreas><FloorArea><FloorAreaType>Gross</FloorAreaType><FloorAreaValue>#{area}</FloorAreaValue></FloorArea></FloorAreas>"
+      end
+      sections = section_areas.map { |id, area| "<Section ID=\"#{id}\">#{floor_areas.call(area)}</Section>" }.join
+      doc = REXML::Document.new <<~XML
+        <BuildingSync>
+          <Facilities>
+            <Facility ID="Facility-1">
+              <Sites>
+                <Site ID="Site-1">
+                  <Buildings>
+                    <Building ID="Building-1">
+                      #{floor_areas.call(building_area)}
+                      <Sections>#{sections}</Sections>
+                    </Building>
+                  </Buildings>
+                </Site>
+              </Sites>
+              <Systems><PlugLoads>#{plug_loads}</PlugLoads></Systems>
+            </Facility>
+          </Facilities>
+        </BuildingSync>
+      XML
+      BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+    end
+
+    def plug_load(id, load, premises = nil)
+      linked = premises.nil? ? '' : "<LinkedPremises>#{premises}</LinkedPremises>"
+      "<PlugLoad ID=\"#{id}\"><WeightedAverageLoad>#{load}</WeightedAverageLoad>#{linked}</PlugLoad>"
+    end
+
+    def section_link(*ids)
+      "<Section>#{ids.map { |id| "<LinkedSectionID IDref=\"#{id}\"/>" }.join}</Section>"
+    end
+
+    building_link = '<Building><LinkedBuildingID IDref="Building-1"/></Building>'
+
+    it 'use one PlugLoad linked to the building as the density, without dividing by floor area' do
+      expect(reader_with_sections(plug_load('PlugLoad-1', 0.63, building_link)).get_plug_load_density).to eq 0.63
+    end
+
+    it 'use one PlugLoad linked to a Section as the density' do
+      expect(reader_with_sections(plug_load('PlugLoad-1', 0.63, section_link('Section-A'))).get_plug_load_density).to eq 0.63
+    end
+
+    it 'add up PlugLoads on the same Section' do
+      plug_loads = plug_load('PlugLoad-1', 0.5, section_link('Section-A')) + plug_load('PlugLoad-2', 0.25, section_link('Section-A'))
+      expect(reader_with_sections(plug_loads).get_plug_load_density).to eq 0.75
+    end
+
+    it 'weight PlugLoads on different Sections by their floor area' do
+      plug_loads = plug_load('PlugLoad-A', 2, section_link('Section-A')) + plug_load('PlugLoad-B', 1, section_link('Section-B'))
+      # (2 x 1000 + 1 x 3000) / 4000
+      expect(reader_with_sections(plug_loads).get_plug_load_density).to eq 1.25
+    end
+
+    it 'average over the Sections the PlugLoads cover, not the whole building' do
+      plug_loads = plug_load('PlugLoad-A', 2, section_link('Section-A')) + plug_load('PlugLoad-B', 1, section_link('Section-B'))
+      reader = reader_with_sections(plug_loads, building_area: 10000)
+      expect(reader.get_plug_load_density).to eq 1.25
+    end
+
+    it 'count a PlugLoad linked to several Sections over all of them' do
+      plug_loads = plug_load('PlugLoad-AB', 1, section_link('Section-A', 'Section-B')) + plug_load('PlugLoad-A', 2, section_link('Section-A'))
+      # (1 x 4000 + 2 x 1000) / 4000
+      expect(reader_with_sections(plug_loads).get_plug_load_density).to eq 1.5
+    end
+
+    it 'spread a Section PlugLoad over the building when another PlugLoad covers the whole building' do
+      plug_loads = plug_load('PlugLoad-1', 0.5, building_link) + plug_load('PlugLoad-A', 2, section_link('Section-A'))
+      # (0.5 x 4000 + 2 x 1000) / 4000
+      expect(reader_with_sections(plug_loads).get_plug_load_density).to eq 1.0
+    end
+
+    it 'treat a PlugLoad with no LinkedPremises as covering the whole building' do
+      plug_loads = plug_load('PlugLoad-1', 0.5) + plug_load('PlugLoad-A', 2, section_link('Section-A'))
+      expect(reader_with_sections(plug_loads).get_plug_load_density).to eq 1.0
+    end
+
+    it 'return nil when a Section it needs has no floor area' do
+      plug_loads = plug_load('PlugLoad-A', 2, section_link('Section-A')) + plug_load('PlugLoad-B', 1, section_link('Section-B'))
+      reader = reader_with_sections(plug_loads, section_areas: { 'Section-A' => 1000, 'Section-B' => nil })
+      expect(reader.get_plug_load_density).to be_nil
+    end
+
+    it 'not need a floor area when every PlugLoad covers the same premises' do
+      plug_loads = plug_load('PlugLoad-A', 2, section_link('Section-A')) + plug_load('PlugLoad-A2', 1, section_link('Section-A'))
+      reader = reader_with_sections(plug_loads, section_areas: { 'Section-A' => nil, 'Section-B' => nil })
+      expect(reader.get_plug_load_density).to eq 3
+    end
+
+    # A Site holding the given Buildings XML, with the given PlugLoads
+    def reader_for(buildings, plug_loads)
+      doc = REXML::Document.new <<~XML
+        <BuildingSync>
+          <Facilities>
+            <Facility ID="Facility-1">
+              <Sites><Site ID="Site-1"><Buildings>#{buildings}</Buildings></Site></Sites>
+              <Systems><PlugLoads>#{plug_loads}</PlugLoads></Systems>
+            </Facility>
+          </Facilities>
+        </BuildingSync>
+      XML
+      BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+    end
+
+    def gross(area)
+      "<FloorAreas><FloorArea><FloorAreaType>Gross</FloorAreaType><FloorAreaValue>#{area}</FloorAreaValue></FloorArea></FloorAreas>"
+    end
+
+    it 'treat a Site or Facility link as the whole building' do
+      ['<Site><LinkedSiteID IDref="Site-1"/></Site>', '<Facility><LinkedFacilityID IDref="Facility-1"/></Facility>'].each do |link|
+        plug_loads = plug_load('PlugLoad-1', 0.5, link) + plug_load('PlugLoad-A', 2, section_link('Section-A'))
+        expect(reader_with_sections(plug_loads).get_plug_load_density).to eq 1.0
+      end
+    end
+
+    it 'treat a PlugLoad linked to the Building and a Section as covering the whole building' do
+      plug_loads = plug_load('PlugLoad-1', 0.5, building_link + section_link('Section-A')) + plug_load('PlugLoad-A', 2, section_link('Section-A'))
+      expect(reader_with_sections(plug_loads).get_plug_load_density).to eq 1.0
+    end
+
+    it 'return nil when the building area it needs is missing' do
+      plug_loads = plug_load('PlugLoad-1', 0.5, building_link) + plug_load('PlugLoad-A', 2, section_link('Section-A'))
+      expect(reader_with_sections(plug_loads, building_area: nil).get_plug_load_density).to be_nil
+    end
+
+    it 'add up PlugLoads whose links list the same Sections in another order' do
+      plug_loads = plug_load('PlugLoad-1', 1, section_link('Section-B', 'Section-A')) + plug_load('PlugLoad-2', 2, section_link('Section-A', 'Section-B'))
+      reader = reader_with_sections(plug_loads, section_areas: { 'Section-A' => nil, 'Section-B' => nil })
+      expect(reader.get_plug_load_density).to eq 3
+    end
+
+    it 'treat a Section whose SectionType is Whole building as the whole building' do
+      buildings = <<~XML
+        <Building ID="Building-1">#{gross(10000)}<Sections>
+          <Section ID="Section-WB"><SectionType>Whole building</SectionType>#{gross(10000)}</Section>
+          <Section ID="Section-Office"><SectionType>Space function</SectionType>#{gross(6000)}</Section>
+        </Sections></Building>
+      XML
+      plug_loads = plug_load('PlugLoad-1', 1.0, section_link('Section-WB')) + plug_load('PlugLoad-2', 0.5, section_link('Section-Office'))
+      # (1.0 x 10000 + 0.5 x 6000) / 10000
+      expect(reader_for(buildings, plug_loads).get_plug_load_density).to be_within(1e-9).of(1.3)
+    end
+
+    it 'count a Space inside a covered Section once in the covered area' do
+      buildings = <<~XML
+        <Building ID="Building-1">#{gross(4000)}<Sections>
+          <Section ID="Section-A">#{gross(1000)}<ThermalZones><ThermalZone ID="TZ-1"><Spaces>
+            <Space ID="Space-1">#{gross(200)}</Space>
+          </Spaces></ThermalZone></ThermalZones></Section>
+        </Sections></Building>
+      XML
+      plug_loads = plug_load('PlugLoad-A', 1, section_link('Section-A')) +
+                   plug_load('PlugLoad-S', 5, '<Space><LinkedSpaceID IDref="Space-1"/></Space>')
+      # (1 x 1000 + 5 x 200) / 1000
+      expect(reader_for(buildings, plug_loads).get_plug_load_density).to eq 2.0
+    end
+
+    it 'weight ThermalZones by the floor area of their Spaces' do
+      zone = ->(id, space, area) { "<ThermalZone ID=\"#{id}\"><Spaces><Space ID=\"#{space}\">#{gross(area)}</Space></Spaces></ThermalZone>" }
+      buildings = <<~XML
+        <Building ID="Building-1">#{gross(4000)}<Sections><Section ID="Section-A"><ThermalZones>
+          #{zone.call('TZ-1', 'Space-1', 1000)}#{zone.call('TZ-2', 'Space-2', 3000)}
+        </ThermalZones></Section></Sections></Building>
+      XML
+      tz_link = ->(id) { "<ThermalZone><LinkedThermalZoneID IDref=\"#{id}\"/></ThermalZone>" }
+      plug_loads = plug_load('PlugLoad-1', 2, tz_link.call('TZ-1')) + plug_load('PlugLoad-2', 1, tz_link.call('TZ-2'))
+      expect(reader_for(buildings, plug_loads).get_plug_load_density).to eq 1.25
+    end
+
+    it 'use the FloorAreas on a link as that premises floor area' do
+      link = ->(id, area) { "<Section><LinkedSectionID IDref=\"#{id}\">#{gross(area)}</LinkedSectionID></Section>" }
+      plug_loads = plug_load('PlugLoad-A', 2, link.call('Section-A', 1000)) + plug_load('PlugLoad-B', 1, link.call('Section-B', 3000))
+      reader = reader_with_sections(plug_loads, section_areas: { 'Section-A' => nil, 'Section-B' => nil })
+      expect(reader.get_plug_load_density).to eq 1.25
+    end
+
+    it 'skip a FloorArea given only as a percentage instead of failing' do
+      buildings = <<~XML
+        <Building ID="Building-1">#{gross(4000)}<Sections>
+          <Section ID="Section-A"><FloorAreas>
+            <FloorArea><FloorAreaType>Gross</FloorAreaType><FloorAreaValue>1000</FloorAreaValue></FloorArea>
+            <FloorArea><FloorAreaType>Common</FloorAreaType><FloorAreaPercentage>100</FloorAreaPercentage></FloorArea>
+          </FloorAreas></Section>
+          <Section ID="Section-B"><FloorAreas>
+            <FloorArea><FloorAreaType>Gross</FloorAreaType><FloorAreaPercentage>75</FloorAreaPercentage></FloorArea>
+          </FloorAreas></Section>
+        </Sections></Building>
+      XML
+      plug_loads = plug_load('PlugLoad-A', 2, section_link('Section-A')) + plug_load('PlugLoad-1', 0.5, building_link)
+      # (2 x 1000 + 0.5 x 4000) / 4000
+      expect(reader_for(buildings, plug_loads).get_plug_load_density).to eq 1.0
+      plug_loads = plug_load('PlugLoad-A', 2, section_link('Section-A')) + plug_load('PlugLoad-B', 1, section_link('Section-B'))
+      expect(reader_for(buildings, plug_loads).get_plug_load_density).to be_nil
+    end
+
+    it 'leave out PlugLoads that serve only another Building' do
+      buildings = <<~XML
+        <Building ID="Building-1">#{gross(4000)}<Sections><Section ID="Section-A">#{gross(1000)}</Section></Sections></Building>
+        <Building ID="Building-2">#{gross(6000)}<Sections><Section ID="Section-X">#{gross(6000)}</Section></Sections></Building>
+      XML
+      other_building = '<Building><LinkedBuildingID IDref="Building-2"/></Building>'
+      plug_loads = plug_load('PlugLoad-1', 1, building_link) + plug_load('PlugLoad-2', 5, other_building) +
+                   plug_load('PlugLoad-X', 7, section_link('Section-X'))
+      expect(reader_for(buildings, plug_loads).get_plug_load_density).to eq 1
+      expect(reader_for(buildings, plug_load('PlugLoad-2', 5, other_building)).get_plug_load_density).to be_nil
+    end
+
+    it 'read a WeightedAverageLoad with a comment before the value' do
+      plug_loads = "<PlugLoad ID=\"PlugLoad-1\"><WeightedAverageLoad>\n  <!-- W/ft2 -->\n  0.63\n</WeightedAverageLoad></PlugLoad>"
+      expect(reader_with_sections(plug_loads).get_plug_load_density).to eq 0.63
+    end
+
+    it 'return nil when a WeightedAverageLoad is not a number' do
+      plug_loads = plug_load('PlugLoad-1', 'n/a') + plug_load('PlugLoad-2', 1)
+      expect(reader_with_sections(plug_loads).get_plug_load_density).to be_nil
+    end
+
+    it 'warn about each PlugLoad above 10 W/ft2 when there are several' do
+      plug_loads = plug_load('PlugLoad-A', 1500, section_link('Section-A')) + plug_load('PlugLoad-B', 1, section_link('Section-B'))
+      expect(BOSS.BOSS_logger).to receive(:warn).with(/PlugLoad-A has WeightedAverageLoad 1500.0 W\/ft2/)
+      reader_with_sections(plug_loads, section_areas: { 'Section-A' => 2, 'Section-B' => 99998 }).get_plug_load_density
+    end
+
+    {
+      'example-smalloffice-level1.xml' => 0.63,
+      'L100_Pre-Simulation-1.0.0.xml' => 0.625,
+      'all_measures_applied_example.xml' => 1.0
+    }.each do |file, density|
+      it "give #{density} W/ft2 for #{file}" do
+        doc = File.open(File.expand_path(File.join('../../files/v2.7.0', file), __dir__)) { |f| REXML::Document.new(f) }
+        expect(BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).get_plug_load_density).to be_within(1e-9).of(density)
+      end
+    end
+  end
+
+  describe 'proposed systems in baseline lookups should' do
+    # Facility with LightingSystems and PlugLoads, and one measure that names `proposed` as its
+    # replacement (or `kind`) and `existing` as the system it replaces (or affects).
+    def reader_with_measure(systems, kind: 'AlternativeSystemReplacement', proposed: [], existing: [], existing_kind: 'ExistingSystemReplaced',
+                            status: nil)
+      refs = existing.map { |id| "<#{existing_kind} IDref=\"#{id}\"/>" } + proposed.map { |id| "<#{kind} IDref=\"#{id}\"/>" }
+      status_xml = status ? "<ImplementationStatus>#{status}</ImplementationStatus>" : ''
+      doc = REXML::Document.new <<~XML
+        <BuildingSync>
+          <Facilities>
+            <Facility>
+              <Sites><Site/></Sites>
+              <Systems>#{systems}</Systems>
+              <Measures>
+                <Measure ID="Measure-1">
+                  <TypeOfMeasure><Replacements><Replacement>#{refs.join}</Replacement></Replacements></TypeOfMeasure>
+                  #{status_xml}
+                </Measure>
+              </Measures>
+            </Facility>
+          </Facilities>
+        </BuildingSync>
+      XML
+      BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+    end
+
+    lighting = <<~XML
+      <LightingSystems>
+        <LightingSystem ID="LightingSystem-1"><InstalledPower>2</InstalledPower></LightingSystem>
+        <LightingSystem ID="LightingSystem-new"><InstalledPower>3</InstalledPower></LightingSystem>
+      </LightingSystems>
+      <PlugLoads>
+        <PlugLoad ID="PlugLoad-1"><WeightedAverageLoad>4</WeightedAverageLoad></PlugLoad>
+        <PlugLoad ID="PlugLoad-new"><WeightedAverageLoad>1</WeightedAverageLoad></PlugLoad>
+      </PlugLoads>
+    XML
+
+    it 'leave out a LightingSystem or PlugLoad that a measure names as its replacement' do
+      reader = reader_with_measure(lighting, proposed: ['LightingSystem-new', 'PlugLoad-new'], existing: ['LightingSystem-1', 'PlugLoad-1'])
+      expect(reader.get_proposed_system_ids).to eq ['LightingSystem-new', 'PlugLoad-new']
+      expect(reader.get_total_installed_power).to eq 2
+      expect(reader.get_plug_load_density).to eq 4
+    end
+
+    it 'leave out modified and added systems' do
+      expect(reader_with_measure(lighting, kind: 'ModifiedSystem', proposed: ['LightingSystem-new']).get_total_installed_power).to eq 2
+      expect(reader_with_measure(lighting, kind: 'AlternativeSystemAdded', proposed: ['PlugLoad-new']).get_plug_load_density).to eq 4
+    end
+
+    it 'keep a system that the same measure also names as existing, such as one modified in place' do
+      reader = reader_with_measure(lighting, kind: 'ModifiedSystem', proposed: ['LightingSystem-1'], existing: ['LightingSystem-1'],
+                                             existing_kind: 'ExistingSystemAffected')
+      expect(reader.get_proposed_system_ids).to eq []
+      expect(reader.get_total_installed_power).to eq 5
+    end
+
+    it 'not skip the step because a proposed system has no InstalledPower' do
+      systems = <<~XML
+        <LightingSystems>
+          <LightingSystem ID="LightingSystem-1"><InstalledPower>2</InstalledPower></LightingSystem>
+          <LightingSystem ID="LightingSystem-new"/>
+        </LightingSystems>
+      XML
+      expect(reader_with_measure(systems, proposed: ['LightingSystem-new']).get_total_installed_power).to eq 2
+      expect(reader_with_measure(systems).get_total_installed_power).to be_nil
+    end
+
+    it 'count the systems of a measure that is already installed' do
+      ['Completed', 'MV', 'Verified'].each do |status|
+        reader = reader_with_measure(lighting, proposed: ['LightingSystem-new'], existing: ['LightingSystem-1'], status:)
+        expect(reader.get_proposed_system_ids).to eq []
+      end
+      reader = reader_with_measure(lighting, proposed: ['LightingSystem-new'], existing: ['LightingSystem-1'], status: 'Proposed')
+      expect(reader.get_total_installed_power).to eq 2
+    end
+
+    it 'return nil when every system is proposed' do
+      reader = reader_with_measure(lighting, proposed: ['LightingSystem-1', 'LightingSystem-new', 'PlugLoad-1', 'PlugLoad-new'])
+      expect(reader.get_total_installed_power).to be_nil
+      expect(reader.get_plug_load_density).to be_nil
+    end
+
+    it 'count every system when no measure names one' do
+      reader = reader_with_measure(lighting)
+      expect(reader.get_proposed_system_ids).to eq []
+      expect(reader.get_total_installed_power).to eq 5
+      expect(reader.get_plug_load_density).to eq 5
     end
   end
 

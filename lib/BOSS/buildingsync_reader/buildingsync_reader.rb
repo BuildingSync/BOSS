@@ -8,12 +8,15 @@ require 'json'
 require 'openstudio-standards'
 require 'BOSS/boss_logger'
 require 'BOSS/constants'
+require 'BOSS/baseline_error'
 require_relative 'systems_map'
 require_relative 'bcl_weather_file_downloader'
 include Math
 
 module BOSS
   class BuildingSyncReader
+    attr_reader :building_xml
+
     def initialize(bsync_doc, epw_file_path, standard_to_be_used)
       @bsync_doc = bsync_doc
       @epw_file_path = epw_file_path
@@ -146,6 +149,10 @@ module BOSS
       BOSS.BOSS_logger.info("|\t|\t|\t- getting occupancy classification...")
       occupancy_classification = get_occupancy_classification
       BOSS.BOSS_logger.info("|\t|\t|\t  occupancy classification: #{occupancy_classification}")
+      if occupancy_classification.nil?
+        raise BOSS::BaselineError.new('The file has no OccupancyClassification for the modeled Building, ' \
+                                      "so BOSS can't choose a building type", stage: 'input')
+      end
       BOSS.BOSS_logger.info("|\t|\t|\t- getting total floor area...")
       total_floor_area = get_total_floor_area(num_indent=4)
       BOSS.BOSS_logger.info("|\t|\t|\t  total_floor_area: #{total_floor_area}")
@@ -208,8 +215,11 @@ module BOSS
       floor_area_by_type.default = 0
 
       floor_areas_xml.elements.each("#{@ns}FloorArea") do |floor_area_xml|
-        floor_area_type = floor_area_xml.elements["#{@ns}FloorAreaType"].text
-        floor_area = floor_area_xml.elements["#{@ns}FloorAreaValue"].text.to_f
+        # FloorAreaType and FloorAreaValue are optional; a FloorArea given only as a percentage has no value
+        floor_area_type = floor_area_xml.elements["#{@ns}FloorAreaType"]&.text
+        floor_area = floor_area_xml.elements["#{@ns}FloorAreaValue"]&.text
+        next if floor_area_type.nil? || floor_area.nil?
+        floor_area = floor_area.to_f
         # puts "  #{floor_area_type} #{floor_area} #{OpenStudio.convert(floor_area, 'ft^2', 'm^2').get}"
         floor_area_by_type[floor_area_type] += floor_area
       end
@@ -360,8 +370,16 @@ module BOSS
       return aspect_ratio.to_f
     end
 
+    # @return [REXML::Element, nil] the facility HVACSystems element
+    def get_hvac_systems_xml
+      @facility_xml.elements["#{@ns}Systems/#{@ns}HVACSystems"]
+    end
+
     # get principal hvac system type
-    # @return [String]
+    # The first PrincipalHVACSystemType, in document order, that maps to a create_typical_building_from_model
+    # system_type choice. Types that map to no choice ("" in BuildingSyncToOSSystemMaps, such as Dedicated
+    # Outdoor Air System) or are missing from the map are logged and skipped.
+    # @return [String, nil] nil when no HVACSystem has a type that maps to a choice
     def get_principal_HVAC_system_type
       BOSS.BOSS_logger.info("|\t|\t- finding first hvac system with principal hvac system type...")
       # if no hvac systems, return nil
@@ -371,67 +389,246 @@ module BOSS
         return nil
       end
 
-      # find first none nil principal_HVAC_system_type
+      # principal_types in document order
       hvac_systems = hvac_systems.reject {|s| s.class == REXML::Comment}
-      principal_HVAC_system_type = hvac_systems.map {|s| s.elements["#{@ns}PrincipalHVACSystemType/"]&.text}
-      first_principal_HVAC_system_type = principal_HVAC_system_type.find {|x| !x.nil?}
+      principal_types = hvac_systems.map {|s| s.elements["#{@ns}PrincipalHVACSystemType/"]&.text&.strip}.compact
 
-      # if none, return nil, else return mapping
-      if first_principal_HVAC_system_type.nil?
+      # if none, return nil
+      if principal_types.empty?
         BOSS.BOSS_logger.info("|\t|\t  no hvac systems principal hvac system type ")
         return nil
       end
 
-      # map
-      BOSS.BOSS_logger.info("|\t|\t  principal hvac system type: #{first_principal_HVAC_system_type}")
-      BOSS.BOSS_logger.info("|\t|\t- mapping #{first_principal_HVAC_system_type} to measure arg options...")
-      os_principal_HVAC_system_type = BuildingSyncToOSSystemMaps.get_hvac_map[first_principal_HVAC_system_type.to_s]
-      BOSS.BOSS_logger.info("|\t|\t  os principal hvac system type: #{os_principal_HVAC_system_type}")
+      # map: the first type with a measure arg option wins
+      hvac_map = BuildingSyncToOSSystemMaps.get_hvac_map
+      principal_types.each do |principal_type|
+        BOSS.BOSS_logger.info("|\t|\t  principal hvac system type: #{principal_type}")
+        BOSS.BOSS_logger.info("|\t|\t- mapping #{principal_type} to measure arg options...")
+        os_type = hvac_map[principal_type]
+        if os_type.nil? || os_type.empty?
+          BOSS.BOSS_logger.info("|\t|\t  no measure arg option for #{principal_type}; skipped")
+          next
+        end
 
-      return os_principal_HVAC_system_type
+        BOSS.BOSS_logger.info("|\t|\t  os principal hvac system type: #{os_type}")
+        return os_type
+      end
+
+      BOSS.BOSS_logger.info("|\t|\t  no principal hvac system type maps to a measure arg option")
+      return nil
     end
 
-    # get sum of /Systems/LightingSystems/LightingSystem/InstalledPower
-    # @return [String]
+    # IDs that a measure names as a proposed system: AlternativeSystemReplacement, ModifiedSystem or
+    # AlternativeSystemAdded anywhere under its TypeOfMeasure, minus the IDs the same measure also names as
+    # ExistingSystemReplaced, ExistingSystemAffected or ExistingSystemRemoved (a system modified in place
+    # describes the existing system). Measures whose ImplementationStatus is Completed, MV or Verified are
+    # already installed, so their systems are not proposed. Baseline lookups leave these IDs out.
+    # @return [Array<String>]
+    INSTALLED_MEASURE_STATUSES = ['Completed', 'MV', 'Verified'].freeze
+
+    def get_proposed_system_ids
+      proposed_ids = []
+      @facility_xml.elements.each("#{@ns}Measures/#{@ns}Measure") do |measure|
+        type_of_measure = measure.elements["#{@ns}TypeOfMeasure"]
+        next if type_of_measure.nil?
+        next if INSTALLED_MEASURE_STATUSES.include?(measure.elements["#{@ns}ImplementationStatus"]&.text&.strip)
+
+        id_refs = lambda do |names|
+          names.flat_map { |name| type_of_measure.get_elements(".//#{@ns}#{name}") }.filter_map { |e| e.attributes['IDref'] }
+        end
+        proposed = id_refs.call(['AlternativeSystemReplacement', 'ModifiedSystem', 'AlternativeSystemAdded'])
+        existing = id_refs.call(['ExistingSystemReplaced', 'ExistingSystemAffected', 'ExistingSystemRemoved'])
+        proposed_ids.concat(proposed - existing)
+      end
+      proposed_ids.uniq
+    end
+
+    # @param path [String] system path relative to Facility, such as "Systems/LightingSystems/LightingSystem"
+    # @param label [String] name used in the log line, such as "lighting systems"
+    # @param num_indent [Integer] log indent depth
+    # @return [Array<REXML::Element>] the systems a measure does not name as proposed (empty when the file has
+    #   none); logs the IDs left out
+    def _get_baseline_systems(path, label, num_indent = 3)
+      indent = "|\t" * num_indent
+      systems = @facility_xml.get_elements(path.split('/').map { |name| "#{@ns}#{name}" }.join('/'))
+      return [] if systems.empty?
+
+      proposed_ids = get_proposed_system_ids
+      proposed, systems = systems.partition { |system| proposed_ids.include?(system.attributes['ID']) }
+      if !proposed.empty?
+        BOSS.BOSS_logger.info("#{indent}  left out #{label} named as proposed by a measure: " \
+                              "#{proposed.map { |system| system.attributes['ID'] }.join(', ')}")
+      end
+      systems
+    end
+
+    # get sum of /Systems/LightingSystems/LightingSystem/InstalledPower, leaving out proposed systems
+    # @return [Float, nil] nil when there is no existing LightingSystem or one has no InstalledPower
     def get_total_installed_power
       # if no lighting systems, return nil
       BOSS.BOSS_logger.info("|\t|\t|\t- finding all lighting system installed power...")
-      lighting_systems = @facility_xml.elements.each("#{@ns}Systems/#{@ns}LightingSystems/#{@ns}LightingSystem") {|s| s}
-      if lighting_systems.nil?
-        BOSS.BOSS_logger.info("|\t|\t|\t  no lighting systems found")
+      lighting_systems = _get_baseline_systems('Systems/LightingSystems/LightingSystem', 'lighting systems')
+      if lighting_systems.empty?
+        BOSS.BOSS_logger.info("|\t|\t|\t  no existing lighting systems found")
         return nil
       end
 
       # get all all_installed_powers
-      lighting_systems = lighting_systems.reject {|s| s.class == REXML::Comment}
       all_installed_powers = lighting_systems.map {|s| s.elements["#{@ns}InstalledPower/"]&.first&.to_s&.to_f}
       BOSS.BOSS_logger.info("|\t|\t|\t  all lighting system installed power: #{all_installed_powers}")
 
       # if any nil, return nil, else return sum
-      return nil if all_installed_powers.length == 0
-      return nil if !all_installed_powers.all?
+      missing = lighting_systems.zip(all_installed_powers).select { |_, power| power.nil? }.map { |s, _| s.attributes['ID'] }
+      if !missing.empty?
+        BOSS.BOSS_logger.info("|\t|\t|\t  no InstalledPower on lighting systems: #{missing.join(', ')}")
+        return nil
+      end
       return all_installed_powers.sum
     end
 
-    # get sum of /Systems/LightingSystems/PlugLoads/WeightedAverageLoad
-    # @return [String]
-    def get_total_weighted_average_load
-      # if no plug_loads, return nil
+    # Plug load density (W/ft2) above which a single PlugLoad is logged as a possible unit mistake
+    PLUG_LOAD_RECORD_WARNING = 10
+
+    # Plug load density for the whole building, in W/ft2, from /Systems/PlugLoads/PlugLoad/WeightedAverageLoad,
+    # leaving out proposed systems.
+    #
+    # WeightedAverageLoad is already a density (W/ft2 in the schema), so it is not divided by floor area again.
+    # Each PlugLoad covers its LinkedPremises:
+    # - no LinkedPremises, the modeled Building, a Site or Facility that holds it, or a Section whose
+    #   SectionType is "Whole building": the whole building
+    # - Sections, ThermalZones and Spaces of the modeled Building: those premises
+    # - only premises outside the modeled Building (another Building or its Sections): left out, with a log line
+    # PlugLoads on the same premises are separate loads and add up. PlugLoads on different premises are
+    # area-weighted: the sum of density x premises floor area, over the floor area they cover (the whole
+    # building when any PlugLoad covers it; premises nested in another covered premises are counted once).
+    # So one PlugLoad per Section gives the area-weighted average of the Sections. A premises' floor area is
+    # the FloorAreas on its link when given, else its own FloorAreas (a ThermalZone's is the sum of its Spaces).
+    # @return [Float, nil] nil when there is no existing PlugLoad for the modeled Building, one has no numeric
+    #   WeightedAverageLoad, or a floor area needed to weight them is missing
+    def get_plug_load_density
       BOSS.BOSS_logger.info("|\t|\t|\t- finding all plug load systems weighted average load...")
-      plug_loads = @facility_xml.elements.each("#{@ns}Systems/#{@ns}PlugLoads/#{@ns}PlugLoad") {|s| s}
+      plug_loads = _get_baseline_systems('Systems/PlugLoads/PlugLoad', 'plug loads')
+      premises = plug_loads.map { |plug_load| _get_plug_load_premises(plug_load) }
+      outside = plug_loads.zip(premises).select { |_, p| p.nil? }.map { |s, _| s.attributes['ID'] }
+      if !outside.empty?
+        BOSS.BOSS_logger.info("|\t|\t|\t  left out plug loads that serve only premises outside the modeled building: #{outside.join(', ')}")
+      end
+      plug_loads, premises = plug_loads.zip(premises).reject { |_, p| p.nil? }.transpose
       if plug_loads.nil?
-        BOSS.BOSS_logger.info("|\t|\t|\t  no plug load systems found")
+        BOSS.BOSS_logger.info("|\t|\t|\t  no existing plug load systems found")
         return nil
       end
-      # get all weighted_average_loads
-      plug_loads = plug_loads.reject {|s| s.class == REXML::Comment}
-      all_weighted_average_loads = plug_loads.map {|s| s.elements["#{@ns}WeightedAverageLoad/"]&.text}
-      BOSS.BOSS_logger.info("|\t|\t|\t  all plug load system weighted average load: #{all_weighted_average_loads}")
 
-      # if any nil, return nil, else return sum
-      return nil if all_weighted_average_loads.length == 0
-      return nil if !all_weighted_average_loads.all?
-      return all_weighted_average_loads.map {|s| s.to_f}.sum
+      values = plug_loads.map { |s| s.elements["#{@ns}WeightedAverageLoad"]&.texts&.map(&:value)&.join&.strip }
+      BOSS.BOSS_logger.info("|\t|\t|\t  all plug load system weighted average load (W/ft2): #{values}")
+      densities = values.map { |value| value.nil? ? nil : Float(value, exception: false) }
+      # if any is missing or not a number, return nil
+      missing = plug_loads.zip(densities).select { |_, density| density.nil? }.map { |s, _| s.attributes['ID'] }
+      if !missing.empty?
+        BOSS.BOSS_logger.info("|\t|\t|\t  no numeric WeightedAverageLoad on plug loads: #{missing.join(', ')}")
+        return nil
+      end
+      if plug_loads.length > 1
+        plug_loads.zip(densities).each do |plug_load, density|
+          next unless density > PLUG_LOAD_RECORD_WARNING
+          BOSS.BOSS_logger.warn("|\t|\t|\t  #{plug_load.attributes['ID']} has WeightedAverageLoad #{density} W/ft2, " \
+                                "above #{PLUG_LOAD_RECORD_WARNING} W/ft2; check its unit")
+        end
+      end
+
+      # on the same premises, densities add up and no floor area is needed
+      return densities.sum if premises.map { |p| p[:ids] }.uniq.length == 1
+
+      BOSS.BOSS_logger.info("|\t|\t|\t  plug loads cover different premises; weighting by floor area")
+      areas = premises.map do |p|
+        p[:ids].map do |id|
+          area = id == :building ? get_total_floor_area(4) : (p[:link_areas][id] || _get_premises_floor_area(id))
+          if area.nil? || area <= 0
+            BOSS.BOSS_logger.info("|\t|\t|\t  no floor area for #{id == :building ? 'the building' : id}; cannot weight plug loads")
+            return nil
+          end
+          [id, area]
+        end.to_h
+      end
+      watts = densities.zip(areas).sum { |density, area_by_id| density * area_by_id.values.sum }
+      covered = areas.reduce({}) { |all, area_by_id| area_by_id.merge(all) }
+      covered_area = covered.key?(:building) ? covered[:building] : _get_outermost_premises(covered.keys).sum { |id| covered[id] }
+      BOSS.BOSS_logger.info("|\t|\t|\t  #{watts.round(1)} W over #{covered_area.round(1)} ft2")
+      return watts / covered_area
+    end
+
+    # @return [Hash, nil] { ids: [:building] or the sorted premises IDs, link_areas: { id => floor area on the
+    #   link } }, or nil when every premises the PlugLoad links is outside the modeled Building
+    def _get_plug_load_premises(plug_load)
+      building = { ids: [:building], link_areas: {} }
+      linked = plug_load.elements["#{@ns}LinkedPremises"]
+      return building if linked.nil?
+
+      links = linked.elements.to_a.flat_map do |premises_type|
+        premises_type.elements.to_a.select { |link| link.attributes['IDref'] }.map { |link| [premises_type.name, link] }
+      end
+      return building if links.empty?
+
+      ids = []
+      link_areas = {}
+      links.each do |type, link|
+        id = link.attributes['IDref']
+        element = _get_element_by_id(id)
+        next if element.nil?
+
+        case type
+        when 'Building'
+          return building if element == @building_xml
+        when 'Site', 'Facility'
+          return building if _ancestor_of?(element, @building_xml)
+        else
+          next unless _ancestor_of?(@building_xml, element)
+          return building if type == 'Section' && element.elements["#{@ns}SectionType"]&.text&.strip == 'Whole building'
+
+          ids << id
+          link_floor_areas = link.elements["#{@ns}FloorAreas"]
+          link_area = link_floor_areas.nil? ? 0 : _get_total_floor_area_from_floor_areas_xml(link_floor_areas, 4)
+          link_areas[id] = link_area if link_area > 0
+        end
+      end
+      return nil if ids.empty?
+      { ids: ids.uniq.sort, link_areas: link_areas }
+    end
+
+    # @return [Float, nil] floor area (ft2) of the premises element with this ID, from its own FloorAreas; for a
+    #   ThermalZone, which has none in the schema, the sum of its Spaces' floor areas
+    def _get_premises_floor_area(id)
+      element = _get_element_by_id(id)
+      return nil if element.nil?
+
+      floor_areas_xml = element.elements["#{@ns}FloorAreas"]
+      return _get_total_floor_area_from_floor_areas_xml(floor_areas_xml, 4) if !floor_areas_xml.nil?
+      return nil unless element.name == 'ThermalZone'
+
+      spaces = element.get_elements("#{@ns}Spaces/#{@ns}Space")
+      space_areas = spaces.map { |space| _get_premises_floor_area(space.attributes['ID']) }
+      return nil if space_areas.empty? || space_areas.any? { |area| area.nil? || area <= 0 }
+      space_areas.sum
+    end
+
+    # @return [Array<String>] the IDs whose element is not inside another listed ID's element
+    def _get_outermost_premises(ids)
+      elements = ids.to_h { |id| [id, _get_element_by_id(id)] }
+      ids.reject { |id| ids.any? { |other| other != id && _ancestor_of?(elements[other], elements[id]) } }
+    end
+
+    def _get_element_by_id(id)
+      REXML::XPath.first(@bsync_doc, "//*[@ID=$id]", nil, { 'id' => id })
+    end
+
+    # @return [Boolean] true when ancestor is element or one of its ancestors
+    def _ancestor_of?(ancestor, element)
+      node = element
+      while node.is_a?(REXML::Element)
+        return true if node == ancestor
+        node = node.parent
+      end
+      false
     end
 
     # first valid window that has all mappable fields
