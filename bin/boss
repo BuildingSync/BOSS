@@ -2,4 +2,6 @@
 
 require 'boss_cli'
 
+# The BOSS logger writes to $stdout; without sync, piped output puts later stderr lines before it.
+$stdout.sync = true
 boss_commands = BOSS::CLI.start(ARGV)
