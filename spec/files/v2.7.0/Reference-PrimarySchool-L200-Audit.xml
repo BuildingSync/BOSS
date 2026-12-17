@@ -3696,8 +3696,7 @@
                                     <DeliveryType>
                                         <CentralAirDistribution>
                                             <AirDeliveryType>Central fan</AirDeliveryType>
-                                            <TerminalUnit>VAV terminal box not fan powered with
-                                                reheat</TerminalUnit>
+                                            <TerminalUnit>VAV terminal box not fan powered with reheat</TerminalUnit>
                                             <ReheatSource>Heating plant</ReheatSource>
                                             <ReheatControlMethod>Dual Maximum</ReheatControlMethod>
                                             <ReheatPlantID IDref="Boiler" />
@@ -4069,8 +4068,7 @@
                                     <DeliveryType>
                                         <CentralAirDistribution>
                                             <AirDeliveryType>Central fan</AirDeliveryType>
-                                            <TerminalUnit>VAV terminal box not fan powered with
-                                                reheat</TerminalUnit>
+                                            <TerminalUnit>VAV terminal box not fan powered with reheat</TerminalUnit>
                                             <ReheatSource>Heating plant</ReheatSource>
                                             <ReheatControlMethod>Dual Maximum</ReheatControlMethod>
                                             <ReheatPlantID IDref="Boiler" />
@@ -4386,8 +4384,7 @@
                                     <DeliveryType>
                                         <CentralAirDistribution>
                                             <AirDeliveryType>Central fan</AirDeliveryType>
-                                            <TerminalUnit>VAV terminal box not fan powered with
-                                                reheat</TerminalUnit>
+                                            <TerminalUnit>VAV terminal box not fan powered with reheat</TerminalUnit>
                                             <ReheatSource>Heating plant</ReheatSource>
                                             <ReheatControlMethod>Dual Maximum</ReheatControlMethod>
                                             <ReheatPlantID IDref="Boiler" />
@@ -4703,8 +4700,7 @@
                                     <DeliveryType>
                                         <CentralAirDistribution>
                                             <AirDeliveryType>Central fan</AirDeliveryType>
-                                            <TerminalUnit>VAV terminal box not fan powered with
-                                                reheat</TerminalUnit>
+                                            <TerminalUnit>VAV terminal box not fan powered with reheat</TerminalUnit>
                                             <ReheatSource>Heating plant</ReheatSource>
                                             <ReheatControlMethod>Dual Maximum</ReheatControlMethod>
                                             <ReheatPlantID IDref="Boiler" />
