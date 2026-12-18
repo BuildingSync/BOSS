@@ -89,10 +89,9 @@ RSpec.describe BOSS::Boss do
         arguments: { __SKIP__: false, template: 'DOE Ref 1980-2004', system_type: 'Inferred', add_swh: true, add_hvac: true, use_upstream_args: false }
       },
       { measure_dir_name: 'SetLightingLoadsByLPD', arguments: { __SKIP__: true } },
-      {measure_dir_name: 'modify_envelope_insulation', arguments: { __SKIP__: true }},
       { measure_dir_name: 'set_electric_equipment_loads_by_epd', arguments: { __SKIP__: true } },
       { measure_dir_name: 'replace_baseline_windows', arguments: { __SKIP__: true } },
-              measure_dir_name: 'modify_envelope_insulation',
+      {measure_dir_name: 'modify_envelope_insulation', arguments: { __SKIP__: true }},
       common[:results]
     ]
   end

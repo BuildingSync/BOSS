@@ -663,7 +663,7 @@ module BOSS
     BOSS.BOSS_logger.info("|\t|\t|\t  #{sections.length} sections found: #{sections.map {|s| s.attributes["ID"]}}")
 
     # if whole building section, use that section
-    whole_building_section = sections.filter {|s| s.elements["#{@ns}SectionType"].text == "Whole building"}.first
+    whole_building_section = sections.filter {|s| s.elements["#{@ns}SectionType"]&.text == "Whole building"}.first
     # require 'pry'; binding.pry
     if !whole_building_section.nil?
       BOSS.BOSS_logger.info("|\t|\t|\t  Whole building section found. Attempting to get r value of this section...")
