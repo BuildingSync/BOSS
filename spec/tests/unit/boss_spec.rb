@@ -88,6 +88,7 @@ RSpec.describe BOSS::Boss do
         measure_dir_name: 'create_typical_building_from_model',
         arguments: { __SKIP__: false, template: 'DOE Ref 1980-2004', system_type: 'Inferred', add_swh: true, add_hvac: true, use_upstream_args: false }
       },
+      { measure_dir_name: "set_infiltration_by_ach", arguments: {__SKIP__: true}},
       { measure_dir_name: 'SetLightingLoadsByLPD', arguments: { __SKIP__: true } },
       { measure_dir_name: 'set_electric_equipment_loads_by_epd', arguments: { __SKIP__: true } },
       { measure_dir_name: 'replace_baseline_windows', arguments: { __SKIP__: true } },
@@ -116,6 +117,7 @@ RSpec.describe BOSS::Boss do
           add_swh: true, add_hvac: true, use_upstream_args: false
         }
       },
+      { measure_dir_name: "set_infiltration_by_ach", arguments: {__SKIP__: true}},
       { measure_dir_name: 'SetLightingLoadsByLPD', arguments: { __SKIP__: false, lpd: 1.0 } },
       { measure_dir_name: 'set_electric_equipment_loads_by_epd', arguments: { __SKIP__: false, epd: 1.0 } },
       {
@@ -523,7 +525,7 @@ RSpec.describe BOSS::Boss do
       typical = names.index('create_typical_building_from_model')
 
       expect(osw[:steps][typical][:arguments][:add_hvac]).to be false
-      expect(names[typical + 1, 2]).to eq(steps.map { |step| step[:measure_dir_name] })
+      expect(names[typical + 2, 2]).to eq(steps.map { |step| step[:measure_dir_name] })
       expect(names - steps.map { |step| step[:measure_dir_name] }).to eq(all_measures_steps.map { |step| step[:measure_dir_name] })
       expect(osw[:measure_paths]).to include(bsync_root)
     end
@@ -584,8 +586,8 @@ RSpec.describe BOSS::Boss do
       typical = names.index('create_typical_building_from_model')
 
       expect(osw[:steps][typical][:arguments][:add_hvac]).to be false
-      expect(names[typical + 1, 2]).to eq %w[apply_hvac_topology_to_zone_scope apply_standard_hvac_sizing_and_efficiency]
-      expect(osw[:steps][typical + 1][:arguments]).to include(zone_scope: 'all_model_zones', operation: 'create')
+      expect(names[typical + 2, 2]).to eq %w[apply_hvac_topology_to_zone_scope apply_standard_hvac_sizing_and_efficiency]
+      expect(osw[:steps][typical + 2][:arguments]).to include(zone_scope: 'all_model_zones', operation: 'create')
     end
 
     it 'plans baseline HVAC without systems that measures propose' do

@@ -80,8 +80,6 @@ class OSWArgPopulator
     BOSS.BOSS_logger.info("++++ populating measure create_bar_from_building_type_ratios ++++++++++++++")
     set_measure_argument = step_argument_setter(osw, "create_bar_from_building_type_ratios")
 
-
-
     # Add args
     # -  __SKIP__
     set_measure_argument.call("__SKIP__", false)
@@ -360,6 +358,40 @@ class OSWArgPopulator
     BOSS.BOSS_logger.info('')
   end
 
+  def self.populate_set_infiltration_by_ach_args(osw, bsync_reader)
+    BOSS.BOSS_logger.info("+++++++++++++++++++++ populating measure set_infiltration_by_ach +++++++++++++++++++++")
+    set_measure_argument = step_argument_setter(osw, "set_infiltration_by_ach")
+
+    BOSS.BOSS_logger.info("|\t- gathering measure requirements...")
+    BOSS.BOSS_logger.info("|\t|\t- getting air infiltration value...")
+    input_type, ach_value = bsync_reader.get_air_infiltration_value
+
+    # skip if no input_type
+    if input_type.nil?
+      BOSS.BOSS_logger.info("|\t|\t- skipping measure...")
+      set_measure_argument.call("__SKIP__", true)
+      return
+    end
+
+    # -  __SKIP__
+    set_measure_argument.call("__SKIP__", false)
+    # -  input_type
+    BOSS.BOSS_logger.info("|\t- setting arg 'input_type'...")
+    BOSS.BOSS_logger.info("|\t  set to #{input_type}")
+    set_measure_argument.call("input_type", input_type)
+    # -  ach_value
+    BOSS.BOSS_logger.info("|\t- setting arg 'ach_value'...")
+    BOSS.BOSS_logger.info("|\t  set to #{ach_value}")
+    set_measure_argument.call("ach_value", ach_value)
+    # -  n_factor
+    BOSS.BOSS_logger.info("|\t- setting arg 'n_factor'...")
+    BOSS.BOSS_logger.info("|\t  defaults to '20'")
+    set_measure_argument.call("n_factor", "20")
+
+    BOSS.BOSS_logger.info("++++++++++++++++++++++++++++++++++ populated. +++++++++++++++++++++++++++++++++++++++")
+    BOSS.BOSS_logger.info("")
+  end
+
   def self.populate_modify_envelope_insulation(osw, bsync_reader)
     BOSS.BOSS_logger.info("+++++++++++++++++++++++++++ populating measure modify_envelope_insulation +++++++++++++++++++++++")
     osw[:steps].append({"measure_dir_name": "modify_envelope_insulation", "arguments": {}})
@@ -399,13 +431,13 @@ class OSWArgPopulator
       end
     end
 
-  # -  roof_target_rvalue
-  if roof_target_rvalue
-      BOSS.BOSS_logger.info("|\t- setting arg 'roof_target_rvalue'...")
-      BOSS.BOSS_logger.info("|\t  set to #{roof_target_rvalue}")
-      set_measure_argument.call("roof_target_rvalue", roof_target_rvalue)
-  # -  roof_target_uvalue
-  else
+    # -  roof_target_rvalue
+    if roof_target_rvalue
+        BOSS.BOSS_logger.info("|\t- setting arg 'roof_target_rvalue'...")
+        BOSS.BOSS_logger.info("|\t  set to #{roof_target_rvalue}")
+        set_measure_argument.call("roof_target_rvalue", roof_target_rvalue)
+    # -  roof_target_uvalue
+    else
       BOSS.BOSS_logger.info("|\t- skipping arg 'roof_target_rvalue' as it is blank")
       if wall_target_uvalue
         BOSS.BOSS_logger.info("|\t- setting arg 'roof_target_uvalue'...")
@@ -414,10 +446,7 @@ class OSWArgPopulator
       else
         BOSS.BOSS_logger.info("|\t- skipping arg 'wall_target_uvalue' as it is blank")
       end
-  end
-
-    BOSS.BOSS_logger.info("++++++++++++++++++++++++++++++++++ populated. +++++++++++++++++++++++++++++++++++++++")
-    BOSS.BOSS_logger.info("")
+    end
   end
 
   def self.populate_openstudio_results_args(osw, bsync_reader)
