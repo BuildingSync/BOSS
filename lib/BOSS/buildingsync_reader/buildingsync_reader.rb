@@ -693,14 +693,14 @@ module BOSS
 
     def get_air_infiltration_value
       air_infiltration_system = _get_baseline_systems(
-        system_name="Air Infiltration",
-        system_path="#{@ns}AirInfiltrationSystems/#{@ns}AirInfiltrationSystem"
+        "AirInfiltrationSystems/AirInfiltrationSystem",
+        "Air Infiltration"
       ).first
 
       return nil, nil if air_infiltration_system.nil?
 
       units = air_infiltration_system.elements["#{@ns}AirInfiltrationValueUnits"]&.text
-      value = air_infiltration_system.elements["#{@ns}AirInfiltrationValue"]&.text
+      value = air_infiltration_system.elements["#{@ns}AirInfiltrationValue"]&.text.to_f
 
       return "ACH50", value if units == "ACH50"
       return "ACH_natural", value if units == "ACHnatural"
