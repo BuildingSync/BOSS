@@ -317,7 +317,7 @@ module BOSS
       BOSS.BOSS_logger.info("|\t|\t|\t|\t- checking year of construction...")
       year_of_construction = @building_xml.elements["#{@ns}YearOfConstruction"]&.text
       BOSS.BOSS_logger.info("|\t|\t|\t|\t  year of construction: #{year_of_construction}...")
-       return year_of_construction.to_f if !year_of_construction.nil?
+      return year_of_construction.to_f if !year_of_construction.nil?
     end
 
     #  map year built and standard_to_be_used to a standard_template
@@ -643,50 +643,67 @@ module BOSS
     return systems
   end
 
-  def _get_section_ids(section_id_path, section_id_name="")
-    BOSS.BOSS_logger.info("|\t|\t|\t- finding all #{section_id_name} section ids...")
-    section_ids = @building_xml.elements.each("#{@ns}Sections/#{@ns}Section/#{section_id_path}") {|s| s}
-    if section_ids.nil? || section_ids.length == 0
-      BOSS.BOSS_logger.info("|\t|\t|\t  no #{section_id_name} section_ids found")
-    end
-      BOSS.BOSS_logger.info("|\t|\t|\t  #{section_ids.length} #{section_id_name} section_ids found")
-
-    return section_ids
-  end
-
   def _get_target_r_value_and_u_factor(system_name, system_path, section_id_path, section_id_name, area_path, r_value_path, u_factor_path)
     # get systems
-    systems = _get_systems(system_name, system_path)
-    return nil, nil if systems.nil? || systems.empty?
-
-    # get section_id
-    section_ids = _get_section_ids(section_id_path, section_id_name)
-    return nil, nil if section_ids.nil? || section_ids.empty?
-
-    # check all sections have area
-    section_ids_missing_area = section_ids.filter {|section_id| section_id.elements["#{@ns}#{area_path}/"].nil?}
-    if !section_ids_missing_area.empty?
-      BOSS.BOSS_logger.info("|\t|\t|\t  Cannot calculate weighted r_value nor u_factor as these #{section_id_name} do not have an area: #{section_ids_missing_area.map {|s| s.attributes["IDref"]}}")
+    BOSS.BOSS_logger.info("|\t|\t|\t  finding #{system_name} systems...")
+    systems = _get_baseline_systems(system_path, system_name)
+    if systems.nil? || systems.empty?
+      BOSS.BOSS_logger.info("|\t|\t|\t  no systems found")
       return nil, nil
     end
+    BOSS.BOSS_logger.info("|\t|\t|\t  #{systems.length} systems found.")
 
-    # pair systems and sections, agg data
-    data_by_id = zip_envelope_data(section_ids, systems, area_path, r_value_path, u_factor_path, system_name)
+    # get sections
+    BOSS.BOSS_logger.info("|\t|\t|\t  finding sections...")
+    sections = @building_xml.elements.each("#{@ns}Sections/#{@ns}Section") {|s| s}
+    if sections.nil? || sections.empty?
+      BOSS.BOSS_logger.info("|\t|\t|\t  no sections found")
+      return nil, nil
+    end
+    BOSS.BOSS_logger.info("|\t|\t|\t  #{sections.length} sections found: #{sections.map {|s| s.attributes["ID"]}}")
 
-    # calculate r value
-    r_value = get_sum_weighted_by_area(data_by_id, "r_value", system_name)
+    # if whole building section, use that section
+    whole_building_section = sections.filter {|s| s.elements["#{@ns}SectionType"].text == "Whole building"}.first
+    # require 'pry'; binding.pry
+    if !whole_building_section.nil?
+      BOSS.BOSS_logger.info("|\t|\t|\t  Whole building section found. Attempting to get r value of this section...")
+      r_value, u_factor = _get_target_r_value_and_u_factor_for_sections([whole_building_section], systems, system_name, section_id_path, section_id_name, area_path, r_value_path, u_factor_path)
+      if r_value.nil? && u_factor.nil?
+        BOSS.BOSS_logger.info("|\t|\t|\t  Whole building section did not have required fields for finding r value nor u factor.")
+      else
+        return r_value, u_factor
+      end
+    end
 
-    # calculate u factor
-    u_factor = get_sum_weighted_by_area(data_by_id, "u_factor", system_name=system_name)
-
-    return r_value, u_factor
+    #  if that didn't work, try all the non whole building sections
+    sections = sections.filter {|s| s.elements["#{@ns}SectionType"].text != "Whole building"}
+    BOSS.BOSS_logger.info("|\t|\t|\t  Attempting to get r value of non 'Whole Building' sections...")
+      # require 'pry'; binding.pry
+    r_value, u_factor = _get_target_r_value_and_u_factor_for_sections(sections, systems, system_name, section_id_path, section_id_name, area_path, r_value_path, u_factor_path)
+    if r_value.nil? && u_factor.nil?
+      BOSS.BOSS_logger.info("|\t|\t|\t  non 'Whole Building' sections did not have required fields for finding r value nor u factor.")
+      return nil, nil
+    else
+      return r_value, u_factor
+    end
   end
 
   def get_wall_target_r_value_and_u_factor
+    r_value, u_factor = _get_target_r_value_and_u_factor(
+      system_name="Wall",
+      system_path="Systems/WallSystems/WallSystem",
+      section_id_path="#{@ns}Sides/#{@ns}Side/#{@ns}WallIDs/#{@ns}WallID",
+      section_id_name="Wall",
+      area_path="#{@ns}WallArea",
+      r_value_path="#{@ns}WallRValue",
+      u_factor_path="#{@ns}WallUFactor",
+    )
+    return r_value, u_factor if !r_value.nil? || !u_factor.nil?
+
     return _get_target_r_value_and_u_factor(
       system_name="Wall",
-      system_path="#{@ns}WallSystems/#{@ns}WallSystem",
-      section_id_path="#{@ns}Sides/#{@ns}Side/#{@ns}WallIDs/#{@ns}WallID",
+      system_path="Systems/WallSystems/WallSystem",
+      section_id_path="#{@ns}Sides/#{@ns}Side/#{@ns}WallID",
       section_id_name="Wall",
       area_path="#{@ns}WallArea",
       r_value_path="#{@ns}WallRValue",
@@ -697,24 +714,12 @@ module BOSS
   def get_roof_target_r_value_and_u_factor
     return _get_target_r_value_and_u_factor(
       system_name="Roof",
-      system_path="#{@ns}RoofSystems/#{@ns}RoofSystem",
+      system_path="Systems/RoofSystems/RoofSystem",
       section_id_path="#{@ns}Roofs/#{@ns}Roof/#{@ns}RoofID",
       section_id_name="Roof",
       area_path="#{@ns}RoofArea",
       r_value_path="#{@ns}RoofRValue",
       u_factor_path="#{@ns}RoofUFactor",
-    )
-  end
-
-  def get_floor_target_r_value_and_u_factor
-    return _get_target_r_value_and_u_factor(
-      system_name="Foundation",
-      system_path="#{@ns}FoundationSystems/#{@ns}FoundationSystem",
-      section_id_path="#{@ns}Foundations/#{@ns}Foundation/#{@ns}FoundationID",
-      section_id_name="Foundation",
-      area_path="#{@ns}FoundationArea",
-      r_value_path="#{@ns}SlabRValue",
-      u_factor_path="#{@ns}SlabUFactor",
     )
   end
 

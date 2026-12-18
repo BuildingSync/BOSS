@@ -332,13 +332,13 @@ class OSWArgPopulator
     set_measure_argument.call("window_pane_type", window_pane_type)
     BOSS.BOSS_logger.info("|\t- setting arg 'u_value_ip'...")
     BOSS.BOSS_logger.info("|\t  set to #{fenestration_u_factor}")
-    set_measure_argument.call("u_value_ip", fenestration_u_factor)
+    set_measure_argument.call("u_value_ip", u_value_ip)
     BOSS.BOSS_logger.info("|\t- setting arg 'shgc'...")
     BOSS.BOSS_logger.info("|\t  set to #{solar_heat_gain_coefficient}")
-    set_measure_argument.call("shgc", solar_heat_gain_coefficient)
+    set_measure_argument.call("shgc", shgc)
     BOSS.BOSS_logger.info("|\t- setting arg 'vlt'...")
     BOSS.BOSS_logger.info("|\t  set to #{visible_transmittance}")
-    set_measure_argument.call("vlt", visible_transmittance)
+    set_measure_argument.call("vlt", vlt)
 
     BOSS.BOSS_logger.info('++++++++++++++++++++++++++++++++++ populated. +++++++++++++++++++++++++++++++++++++++')
     BOSS.BOSS_logger.info('')
@@ -374,50 +374,47 @@ class OSWArgPopulator
     wall_target_rvalue, wall_target_uvalue = bsync_reader.get_wall_target_r_value_and_u_factor
     BOSS.BOSS_logger.info("|\t|\t- calculating roof r value and u factor...")
     roof_target_rvalue, roof_target_uvalue = bsync_reader.get_roof_target_r_value_and_u_factor
-    BOSS.BOSS_logger.info("|\t|\t- calculating floor r value and u factor...")
-    floor_target_rvalue, floor_target_uvalue = bsync_reader.get_floor_target_r_value_and_u_factor
 
-    if wall_target_rvalue || wall_target_uvalue
-      # -  wall_target_rvalue
+    if (wall_target_rvalue.nil? && wall_target_uvalue.nil?) || (roof_target_rvalue.nil? && roof_target_uvalue.nil?)
+      BOSS.BOSS_logger.info("|\t  measure requirements unmet. Skippping.")
+      BOSS.BOSS_logger.info('+++++++++++++++++++++++++++++++++++ skipped. ++++++++++++++++++++++++++++++++++++++++')
+      BOSS.BOSS_logger.info('')
+      set_measure_argument.call("__SKIP__", true)
+    end
+
+    # -  wall_target_rvalue
+    if wall_target_rvalue
       BOSS.BOSS_logger.info("|\t- setting arg 'wall_target_rvalue'...")
       BOSS.BOSS_logger.info("|\t  set to #{wall_target_rvalue}")
       set_measure_argument.call("wall_target_rvalue", wall_target_rvalue)
-
-      # -  wall_target_uvalue
-      BOSS.BOSS_logger.info("|\t- setting arg 'wall_target_uvalue'...")
-      BOSS.BOSS_logger.info("|\t  set to #{wall_target_uvalue}")
-      set_measure_argument.call("wall_target_uvalue", wall_target_uvalue)
+    # -  wall_target_rvalue
     else
-      BOSS.BOSS_logger.info("|\t- skipping arg 'wall_target_rvalue' and 'wall_target_uvalue' as they are blank")
+      BOSS.BOSS_logger.info("|\t- skipping arg 'wall_target_rvalue' as it is blank")
+      if wall_target_uvalue
+        BOSS.BOSS_logger.info("|\t- setting arg 'wall_target_uvalue'...")
+        BOSS.BOSS_logger.info("|\t  set to #{wall_target_uvalue}")
+        set_measure_argument.call("wall_target_uvalue", wall_target_uvalue)
+      else
+        BOSS.BOSS_logger.info("|\t- skipping arg 'wall_target_uvalue' as it is blank")
+      end
     end
 
-    if roof_target_rvalue || roof_target_uvalue
-      # -  roof_target_rvalue
+  # -  roof_target_rvalue
+  if roof_target_rvalue
       BOSS.BOSS_logger.info("|\t- setting arg 'roof_target_rvalue'...")
       BOSS.BOSS_logger.info("|\t  set to #{roof_target_rvalue}")
       set_measure_argument.call("roof_target_rvalue", roof_target_rvalue)
-
-      # -  roof_target_uvalue
-      BOSS.BOSS_logger.info("|\t- setting arg 'roof_target_uvalue'...")
-      BOSS.BOSS_logger.info("|\t  set to #{roof_target_uvalue}")
-      set_measure_argument.call("roof_target_uvalue", roof_target_uvalue)
-    else
-      BOSS.BOSS_logger.info("|\t- skipping arg 'roof_target_rvalue' and 'roof_target_uvalue' as they are blank")
-    end
-
-    if floor_target_rvalue || floor_target_uvalue
-      # -  floor_target_rvalue
-      BOSS.BOSS_logger.info("|\t- setting arg 'floor_target_rvalue'...")
-      BOSS.BOSS_logger.info("|\t  set to #{floor_target_rvalue}")
-      set_measure_argument.call("floor_target_rvalue", floor_target_rvalue)
-
-      # -  floor_target_uvalue
-      BOSS.BOSS_logger.info("|\t- setting arg 'floor_target_uvalue'...")
-      BOSS.BOSS_logger.info("|\t  set to #{floor_target_uvalue}")
-      set_measure_argument.call("floor_target_uvalue", floor_target_uvalue)
-    else
-      BOSS.BOSS_logger.info("|\t- skipping arg 'floor_target_rvalue' and 'floor_target_rvalue' as they are blank")
-    end
+  # -  roof_target_uvalue
+  else
+      BOSS.BOSS_logger.info("|\t- skipping arg 'roof_target_rvalue' as it is blank")
+      if wall_target_uvalue
+        BOSS.BOSS_logger.info("|\t- setting arg 'roof_target_uvalue'...")
+        BOSS.BOSS_logger.info("|\t  set to #{roof_target_uvalue}")
+        set_measure_argument.call("wall_target_uvalue", roof_target_uvalue)
+      else
+        BOSS.BOSS_logger.info("|\t- skipping arg 'wall_target_uvalue' as it is blank")
+      end
+  end
 
     BOSS.BOSS_logger.info("++++++++++++++++++++++++++++++++++ populated. +++++++++++++++++++++++++++++++++++++++")
     BOSS.BOSS_logger.info("")
