@@ -11,7 +11,10 @@ require 'BOSS/constants'
 require 'BOSS/baseline_error'
 require_relative 'systems_map'
 require_relative 'bcl_weather_file_downloader'
+require_relative 'r_value_and_u_factor_calculator'
 include Math
+include RValueAndUFactorCalculator
+
 
 module BOSS
   class BuildingSyncReader
@@ -381,14 +384,11 @@ module BOSS
     # Outdoor Air System) or are missing from the map are logged and skipped.
     # @return [String, nil] nil when no HVACSystem has a type that maps to a choice
     def get_principal_HVAC_system_type
-      BOSS.BOSS_logger.info("|\t|\t- finding first hvac system with principal hvac system type...")
-      # if no hvac systems, return nil
-      hvac_systems = @facility_xml.elements.each("#{@ns}Systems/#{@ns}HVACSystems/#{@ns}HVACSystem") {|s| s}
-      if hvac_systems.nil?
-        BOSS.BOSS_logger.info("|\t|\t  no hvac systems found")
-        return nil
-      end
+      hvac_systems = _get_systems("HVAC", "#{@ns}HVACSystems/#{@ns}HVACSystem")
+      return nil if hvac_systems.nil? || hvac_systems.empty?
 
+      # find first none nil principal_HVAC_system_type
+      BOSS.BOSS_logger.info("|\t|\t- finding first hvac system with principal hvac system type...")
       # principal_types in document order
       hvac_systems = hvac_systems.reject {|s| s.class == REXML::Comment}
       principal_types = hvac_systems.map {|s| s.elements["#{@ns}PrincipalHVACSystemType/"]&.text&.strip}.compact
@@ -631,17 +631,112 @@ module BOSS
       false
     end
 
+
+  def _get_systems(system_name, system_path)
+    BOSS.BOSS_logger.info("|\t|\t|\t- finding all #{system_name} systems...")
+    systems = @facility_xml.elements.each("#{@ns}Systems/#{system_path}") {|s| s}
+    if systems.nil? || systems.length == 0
+      BOSS.BOSS_logger.info("|\t|\t|\t  no #{system_name} systems found")
+    end
+      BOSS.BOSS_logger.info("|\t|\t|\t  #{systems.length} #{system_name} systems found")
+
+    return systems
+  end
+
+  def _get_target_r_value_and_u_factor(system_name, system_path, section_id_path, section_id_name, area_path, r_value_path, u_factor_path)
+    # get systems
+    BOSS.BOSS_logger.info("|\t|\t|\t  finding #{system_name} systems...")
+    systems = _get_baseline_systems(system_path, system_name)
+    if systems.nil? || systems.empty?
+      BOSS.BOSS_logger.info("|\t|\t|\t  no systems found")
+      return nil, nil
+    end
+    BOSS.BOSS_logger.info("|\t|\t|\t  #{systems.length} systems found.")
+
+    # get sections
+    BOSS.BOSS_logger.info("|\t|\t|\t  finding sections...")
+    sections = @building_xml.elements.each("#{@ns}Sections/#{@ns}Section") {|s| s}
+    if sections.nil? || sections.empty?
+      BOSS.BOSS_logger.info("|\t|\t|\t  no sections found")
+      return nil, nil
+    end
+    BOSS.BOSS_logger.info("|\t|\t|\t  #{sections.length} sections found: #{sections.map {|s| s.attributes["ID"]}}")
+
+    # if whole building section, use that section
+    whole_building_section = sections.filter {|s| s.elements["#{@ns}SectionType"]&.text == "Whole building"}.first
+    # require 'pry'; binding.pry
+    if !whole_building_section.nil?
+      BOSS.BOSS_logger.info("|\t|\t|\t  Whole building section found. Attempting to get r value of this section...")
+      r_value, u_factor = _get_target_r_value_and_u_factor_for_sections([whole_building_section], systems, system_name, section_id_path, section_id_name, area_path, r_value_path, u_factor_path)
+      if r_value.nil? && u_factor.nil?
+        BOSS.BOSS_logger.info("|\t|\t|\t  Whole building section did not have required fields for finding r value nor u factor.")
+      else
+        return r_value, u_factor
+      end
+    end
+
+    #  if that didn't work, try all the non whole building sections
+    sections = sections.filter {|s| s.elements["#{@ns}SectionType"].text != "Whole building"}
+    BOSS.BOSS_logger.info("|\t|\t|\t  Attempting to get r value of non 'Whole Building' sections...")
+      # require 'pry'; binding.pry
+    r_value, u_factor = _get_target_r_value_and_u_factor_for_sections(sections, systems, system_name, section_id_path, section_id_name, area_path, r_value_path, u_factor_path)
+    if r_value.nil? && u_factor.nil?
+      BOSS.BOSS_logger.info("|\t|\t|\t  non 'Whole Building' sections did not have required fields for finding r value nor u factor.")
+      return nil, nil
+    else
+      return r_value, u_factor
+    end
+  end
+
+  def get_wall_target_r_value_and_u_factor
+    r_value, u_factor = _get_target_r_value_and_u_factor(
+      system_name="Wall",
+      system_path="Systems/WallSystems/WallSystem",
+      section_id_path="#{@ns}Sides/#{@ns}Side/#{@ns}WallIDs/#{@ns}WallID",
+      section_id_name="Wall",
+      area_path="#{@ns}WallArea",
+      r_value_path="#{@ns}WallRValue",
+      u_factor_path="#{@ns}WallUFactor",
+    )
+    return r_value, u_factor if !r_value.nil? || !u_factor.nil?
+
+    return _get_target_r_value_and_u_factor(
+      system_name="Wall",
+      system_path="Systems/WallSystems/WallSystem",
+      section_id_path="#{@ns}Sides/#{@ns}Side/#{@ns}WallID",
+      section_id_name="Wall",
+      area_path="#{@ns}WallArea",
+      r_value_path="#{@ns}WallRValue",
+      u_factor_path="#{@ns}WallUFactor",
+    )
+  end
+
+  def get_roof_target_r_value_and_u_factor
+    return _get_target_r_value_and_u_factor(
+      system_name="Roof",
+      system_path="Systems/RoofSystems/RoofSystem",
+      section_id_path="#{@ns}Roofs/#{@ns}Roof/#{@ns}RoofID",
+      section_id_name="Roof",
+      area_path="#{@ns}RoofArea",
+      r_value_path="#{@ns}RoofRValue",
+      u_factor_path="#{@ns}RoofUFactor",
+    )
+  end
+
     # first valid window that has all mappable fields
     def get_window_data
-      # if no windows, return nil
-      fenestration_systems = @facility_xml.elements.each("#{@ns}Systems/#{@ns}FenestrationSystems/#{@ns}FenestrationSystem") {|s| s}
-      return nil if fenestration_systems.nil?
+      fenestration_systems = _get_systems("Fenestration", "#{@ns}FenestrationSystems/#{@ns}FenestrationSystem")
+      return nil if fenestration_systems.nil? || fenestration_systems.empty?
 
       # get all windows
+      BOSS.BOSS_logger.info("|\t|\t|\t- finding windows in fenestration systems...")
       windows = fenestration_systems.select {|fs| fs.elements["#{@ns}FenestrationType/#{@ns}Window"] }
-      return nil if windows.empty?
-
+      if windows.empty?
+        BOSS.BOSS_logger.info("|\t|\t|\t  #{windows.length} windows found")
+        return nil
+      end
       # iter through windows until we get one with all the required fields
+      BOSS.BOSS_logger.info("|\t|\t|\t- iterating through windows until a valid one...")
       windows.each do |window|
         # get data
         fenestration_frame_material = window.elements["#{@ns}FenestrationFrameMaterial"]&.text
@@ -662,6 +757,15 @@ module BOSS
         os_glass_type = BuildingSyncToOSSystemMaps.get_glass_type_map[glass_type.to_s]
         os_fenestration_glass_layers = BuildingSyncToOSSystemMaps.get_glass_layers_map[fenestration_glass_layers.to_s]
 
+        BOSS.BOSS_logger.info("|\t|\t|\t|\t-  #{[
+          "os_fenestration_frame_material: #{os_fenestration_frame_material}",
+          "os_glass_type: #{os_glass_type}",
+          "os_fenestration_glass_layers: #{os_fenestration_glass_layers}",
+          "fenestration_u_factor: #{fenestration_u_factor}",
+          "solar_heat_gain_coefficient: #{solar_heat_gain_coefficient}",
+          "visible_transmittance: #{visible_transmittance}",
+        ].join(', ')}")
+
         # return if we can use this one
         if (
           !os_fenestration_frame_material.nil? &&
@@ -676,6 +780,7 @@ module BOSS
         end
       end
       # no valid windows
+      BOSS.BOSS_logger.info("|\t|\t|\t  No valid windows found")
       return nil
     end
 
