@@ -1018,4 +1018,179 @@ RSpec.describe 'BuildingSyncReader' do
       expect(window_pane_type).to eq nil
     end
   end
+
+  describe 'get_roof_target_r_value_and_u_factor should' do
+    def _wrap_doc(sections, roof_systems)
+      <<~XML
+      <BuildingSync>
+        <Facilities>
+          <Facility>
+            <Sites>
+              <Site>
+                <Buildings>
+                  <Building>
+                    <Sections>
+                      #{sections.join("")}
+                    </Sections>
+                  </Building>
+                </Buildings>
+              </Site>
+            </Sites>
+            <Systems>
+              <RoofSystems>
+                #{roof_systems.join("")}
+              </RoofSystems>
+            </Systems>
+          </Facility>
+        </Facilities>
+      </BuildingSync>
+      XML
+    end
+
+
+    def _build_section(type, roofs)
+      return <<~XML
+        <Section>
+          <SectionType>#{type}</SectionType>
+          <Roofs>
+            #{roofs.join()}
+          </Roofs>
+        </Section>
+      XML
+    end
+
+    roof_1 = <<~XML
+      <Roof>
+        <RoofID IDref="Roof1">
+          <RoofArea>100</RoofArea>
+        </RoofID>
+      </Roof>
+    XML
+
+    roof_2 = <<~XML
+      <Roof>
+        <RoofID IDref="Roof2">
+          <RoofArea>300</RoofArea>
+        </RoofID>
+      </Roof>
+    XML
+
+    roof_with_area = <<~XML
+      <Roof>
+        <RoofID IDref="Roof2">
+        </RoofID>
+      </Roof>
+    XML
+
+    roof_system_1 = <<~XML
+      <RoofSystem ID="Roof1">
+          <RoofRValue>10</RoofRValue>
+      </RoofSystem>
+    XML
+
+    roof_system_2 = <<~XML
+      <RoofSystem ID="Roof2">
+          <RoofRValue>5</RoofRValue>
+      </RoofSystem>
+    XML
+
+
+
+    it "works with single roof" do
+      # Set Up
+      doc = REXML::Document.new _wrap_doc(
+        [_build_section("attic", [roof_1])],
+        [roof_system_1]
+      )
+
+      # Action
+      buidingsync_reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+      r_value, u_factor = buidingsync_reader.get_roof_target_r_value_and_u_factor
+
+      # Assertion
+      expect(r_value).to eq 10 * 0.176110
+      expect(u_factor).to eq nil
+    end
+
+    it "works with two roofs" do
+      # Set Up
+      doc = REXML::Document.new _wrap_doc(
+        [_build_section("attic", [roof_1, roof_2])],
+        [roof_system_1, roof_system_2]
+      )
+
+      # Action
+      buidingsync_reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+      r_value, u_factor = buidingsync_reader.get_roof_target_r_value_and_u_factor
+
+      # Assertion
+      expect(r_value).to eq 6.25 * 0.176110
+      expect(u_factor).to eq nil
+    end
+
+    it "works with two sections" do
+      # Set Up
+      doc = REXML::Document.new _wrap_doc(
+        [_build_section("attic", [roof_1]), _build_section("tower", [roof_2])],
+        [roof_system_1, roof_system_2]
+      )
+
+      # Action
+      buidingsync_reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+      r_value, u_factor = buidingsync_reader.get_roof_target_r_value_and_u_factor
+
+      # Assertion
+      expect(r_value).to eq 6.25 * 0.176110
+      expect(u_factor).to eq nil
+    end
+
+    it "will ignore other sections if one is whole building" do
+      # Set Up
+      doc = REXML::Document.new _wrap_doc(
+        [_build_section("Whole building", [roof_1]), _build_section("tower", [roof_2])],
+        [roof_system_1, roof_system_2]
+      )
+
+      # Action
+      buidingsync_reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+      r_value, u_factor = buidingsync_reader.get_roof_target_r_value_and_u_factor
+
+      # Assertion
+      expect(r_value).to eq 10 * 0.176110
+      expect(u_factor).to eq nil
+    end
+
+    it "will ignore whole building if data is insuffienct" do
+      # Set Up
+      doc = REXML::Document.new _wrap_doc(
+        [_build_section("Whole building", [roof_1]), _build_section("tower", [roof_2])],
+        [roof_system_2]
+      )
+
+      # Action
+      buidingsync_reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+      r_value, u_factor = buidingsync_reader.get_roof_target_r_value_and_u_factor
+
+      # Assertion
+      expect(r_value).to eq 5 * 0.176110
+      expect(u_factor).to eq nil
+    end
+
+    it "will ignore roof without area" do
+      # Set Up
+      doc = REXML::Document.new _wrap_doc(
+        [_build_section("attic", [roof_1, roof_2, roof_with_area])],
+        [roof_system_1, roof_system_2]
+      )
+
+      # Action
+      buidingsync_reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+      r_value, u_factor = buidingsync_reader.get_roof_target_r_value_and_u_factor
+
+      # Assertion
+      expect(r_value).to eq 6.25 * 0.176110
+      expect(u_factor).to eq nil
+    end
+
+  end
 end
