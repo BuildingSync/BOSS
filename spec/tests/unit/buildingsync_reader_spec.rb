@@ -889,6 +889,96 @@ RSpec.describe 'BuildingSyncReader' do
     end
   end
 
+  describe 'get_air_infiltration_value should' do
+    # a reader for a building with two Sections and the given AirInfiltrationSystems
+    def reader_with(infiltration_systems)
+      doc = REXML::Document.new <<~XML
+        <BuildingSync>
+          <Facilities>
+            <Facility>
+              <Sites>
+                <Site>
+                  <Buildings>
+                    <Building ID="Building-1">
+                      <Sections>
+                        <Section ID="Section-Whole"><SectionType>Whole building</SectionType></Section>
+                        <Section ID="Section-Office"><SectionType>Space function</SectionType></Section>
+                      </Sections>
+                    </Building>
+                  </Buildings>
+                </Site>
+              </Sites>
+              <Systems>
+                <AirInfiltrationSystems>
+                  #{infiltration_systems}
+                </AirInfiltrationSystems>
+              </Systems>
+            </Facility>
+          </Facilities>
+        </BuildingSync>
+      XML
+      BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+    end
+
+    # one AirInfiltrationSystem, linked to the given Section
+    def infiltration(id, value, units, section = 'Section-Whole')
+      <<~XML
+        <AirInfiltrationSystem ID="#{id}">
+          <AirInfiltrationValue>#{value}</AirInfiltrationValue>
+          <AirInfiltrationValueUnits>#{units}</AirInfiltrationValueUnits>
+          <LinkedPremises><Section><LinkedSectionID IDref="#{section}"/></Section></LinkedPremises>
+        </AirInfiltrationSystem>
+      XML
+    end
+
+    it 'read an ACHnatural value' do
+      reader = reader_with(infiltration('Inf-1', '0.151', 'ACHnatural'))
+
+      expect(reader.get_air_infiltration_value).to eq ['ACH_natural', 0.151]
+    end
+
+    it 'read an ACH50 value' do
+      reader = reader_with(infiltration('Inf-1', '4.0', 'ACH50'))
+
+      expect(reader.get_air_infiltration_value).to eq ['ACH50', 4.0]
+    end
+
+    it 'return nil when the value is empty, 0 or not a number' do
+      empty = reader_with(infiltration('Inf-1', '', 'ACH50'))
+      zero = reader_with(infiltration('Inf-1', '0', 'ACH50'))
+      text = reader_with(infiltration('Inf-1', 'abc', 'ACH50'))
+
+      expect(empty.get_air_infiltration_value).to eq [nil, nil]
+      expect(zero.get_air_infiltration_value).to eq [nil, nil]
+      expect(text.get_air_infiltration_value).to eq [nil, nil]
+    end
+
+    it 'warn and return nil when the units are not ACH50 or ACHnatural' do
+      reader = reader_with(infiltration('Inf-1', '900', 'CFM50'))
+
+      expect(BOSS.BOSS_logger).to receive(:warn).with(/infiltration from the file is not used/)
+      expect(reader.get_air_infiltration_value).to eq [nil, nil]
+    end
+
+    it 'use the whole-building record, not one for a single Section' do
+      office = infiltration('Inf-Office', '0.3', 'ACHnatural', 'Section-Office')
+      whole = infiltration('Inf-Whole', '0.2', 'ACHnatural', 'Section-Whole')
+      reader = reader_with(office + whole)
+
+      expect(BOSS.BOSS_logger).to receive(:warn).with(/Inf-Office does not cover the whole modeled building/)
+      expect(reader.get_air_infiltration_value).to eq ['ACH_natural', 0.2]
+    end
+
+    it 'warn and use the first record when two cover the whole building' do
+      first = infiltration('Inf-1', '4.0', 'ACH50')
+      second = infiltration('Inf-2', '0.2', 'ACHnatural')
+      reader = reader_with(first + second)
+
+      expect(BOSS.BOSS_logger).to receive(:warn).with(/using the first, Inf-1/)
+      expect(reader.get_air_infiltration_value).to eq ['ACH50', 4.0]
+    end
+  end
+
   describe 'get_window_data should' do
       good_window = <<~XML
         <FenestrationSystem ID='1' xmlns:auc=\"http://buildingsync.net/schemas/bedes-auc/2019\">

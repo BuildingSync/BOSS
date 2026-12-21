@@ -588,6 +588,10 @@ RSpec.describe BOSS::Boss do
       expect(osw[:steps][typical][:arguments][:add_hvac]).to be false
       expect(names[typical + 2, 2]).to eq %w[apply_hvac_topology_to_zone_scope apply_standard_hvac_sizing_and_efficiency]
       expect(osw[:steps][typical + 2][:arguments]).to include(zone_scope: 'all_model_zones', operation: 'create')
+
+      infiltration = osw[:steps][typical + 1]
+      expect(infiltration[:measure_dir_name]).to eq 'set_infiltration_by_ach'
+      expect(infiltration[:arguments]).to include(__SKIP__: false, input_type: 'ACH_natural', ach_value: 0.151)
     end
 
     it 'plans baseline HVAC without systems that measures propose' do
