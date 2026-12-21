@@ -798,14 +798,20 @@ module BOSS
 
     def get_air_infiltration_value
       air_infiltration_system = _get_baseline_systems(
-        "AirInfiltrationSystems/AirInfiltrationSystem",
-        "Air Infiltration"
+        'Systems/AirInfiltrationSystems/AirInfiltrationSystem',
+        'air infiltration systems'
       ).first
 
       return nil, nil if air_infiltration_system.nil?
 
-      units = air_infiltration_system.elements["#{@ns}AirInfiltrationValueUnits"]&.text
-      value = air_infiltration_system.elements["#{@ns}AirInfiltrationValue"]&.text.to_f
+      units = air_infiltration_system.elements["#{@ns}AirInfiltrationValueUnits"]&.text&.strip
+      value_text = air_infiltration_system.elements["#{@ns}AirInfiltrationValue"]&.text&.strip
+      # set_infiltration_by_ach fails the run on a value of 0 or less, so skip the step instead
+      value = value_text.nil? ? nil : Float(value_text, exception: false)
+      if value.nil? || value <= 0
+        BOSS.BOSS_logger.warn("|\t|\t|\t  AirInfiltrationValue '#{value_text}' is not a number above 0; infiltration from the file is not used")
+        return nil, nil
+      end
 
       return "ACH50", value if units == "ACH50"
       return "ACH_natural", value if units == "ACHnatural"
