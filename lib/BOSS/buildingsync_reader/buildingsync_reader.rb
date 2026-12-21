@@ -784,18 +784,6 @@ module BOSS
       return nil
     end
 
-    def _get_systems(system_name, system_path)
-      BOSS.BOSS_logger.info("|\t|\t|\t- finding all #{system_name} systems...")
-      systems = @facility_xml.elements.each("#{@ns}Systems/#{system_path}") {|s| s}
-      if systems.nil? || systems.length == 0
-        BOSS.BOSS_logger.info("|\t|\t|\t  no #{system_name} systems found")
-      end
-        BOSS.BOSS_logger.info("|\t|\t|\t  #{systems.length} #{system_name} systems found")
-
-      return systems
-    end
-
-
     # AirInfiltrationValueUnits that set_infiltration_by_ach can use, and the measure's input_type for each
     INFILTRATION_INPUT_TYPES = { 'ACH50' => 'ACH50', 'ACHnatural' => 'ACH_natural' }.freeze
 
@@ -835,6 +823,5 @@ module BOSS
       end
       return first[:input_type], first[:value]
     end
-
   end
 end

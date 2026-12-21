@@ -383,10 +383,7 @@ class OSWArgPopulator
     BOSS.BOSS_logger.info("|\t- setting arg 'ach_value'...")
     BOSS.BOSS_logger.info("|\t  set to #{ach_value}")
     set_measure_argument.call("ach_value", ach_value)
-    # -  n_factor
-    BOSS.BOSS_logger.info("|\t- setting arg 'n_factor'...")
-    BOSS.BOSS_logger.info("|\t  defaults to '20'")
-    set_measure_argument.call("n_factor", "20")
+    # n_factor is left at the measure's default, 20, as BuildingSync has no field for it
 
     BOSS.BOSS_logger.info("++++++++++++++++++++++++++++++++++ populated. +++++++++++++++++++++++++++++++++++++++")
     BOSS.BOSS_logger.info("")
@@ -447,6 +444,9 @@ class OSWArgPopulator
         BOSS.BOSS_logger.info("|\t- skipping arg 'wall_target_uvalue' as it is blank")
       end
     end
+
+    BOSS.BOSS_logger.info("++++++++++++++++++++++++++++++++++ populated. +++++++++++++++++++++++++++++++++++++++")
+    BOSS.BOSS_logger.info("")
   end
 
   def self.populate_openstudio_results_args(osw, bsync_reader)
