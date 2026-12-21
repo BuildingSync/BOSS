@@ -281,6 +281,47 @@ RSpec.describe BOSS::ExternalMeasureRepoManager do
       end
     end
 
+    it 'checks an installed repo against a pinned tag when require_installed is true' do
+      Dir.mktmpdir do |dir|
+        # a repository with two releases, v1 and v2
+        source = File.join(dir, 'source')
+        FileUtils.mkdir_p(File.join(source, 'measures'))
+        File.write(File.join(source, 'measures', 'measure.rb'), '')
+        git = ['git', '-C', source, '-c', 'user.name=spec', '-c', 'user.email=spec@example.com']
+        system(*git, 'init', '-q', exception: true)
+        system(*git, 'add', '.', exception: true)
+        system(*git, 'commit', '-q', '-m', 'first', exception: true)
+        system(*git, 'tag', 'v1', exception: true)
+        system(*git, 'commit', '-q', '--allow-empty', '-m', 'second', exception: true)
+
+        yaml = <<~YAML
+          repos:
+            - name: my_repo
+              url: #{source}
+              ref: v1
+              measure_roots:
+                - measures
+        YAML
+        install_dir = File.join(dir, 'vendor')
+        measures = [File.join(install_dir, 'my_repo', 'measures')]
+
+        # installed at the pinned tag
+        manager = manager_for(write_manifest(dir, yaml), install_dir)
+        manager.install_all
+        expect(manager.resolved_measure_directories(require_installed: true)).to eq measures
+
+        # the pin moves to v2, but nobody reinstalls
+        system(*git, 'tag', 'v2', exception: true)
+        manager = manager_for(write_manifest(dir, yaml.sub('ref: v1', 'ref: v2')), install_dir)
+        expect { manager.resolved_measure_directories(require_installed: true) }
+          .to raise_error(BOSS::MeasureRepoError, /'my_repo' is installed at \h{40}, but .* pins v2/)
+
+        # reinstalling fixes it
+        manager.install_all
+        expect(manager.resolved_measure_directories(require_installed: true)).to eq measures
+      end
+    end
+
     it 'deduplicates identical resolved paths across repos' do
       Dir.mktmpdir do |dir|
         install_dir = File.join(dir, 'vendor')

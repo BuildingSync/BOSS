@@ -133,7 +133,7 @@ RSpec.describe BOSS::HvacStepBuilder do
     expect(names).to eq(['topology_measure', 'operation', 'zone_scope', 'zone_names_json', 'standards_template',
                          'topology_arguments_json'])
     scopes = doc.get_elements("measure/arguments/argument[name='zone_scope']/choices/choice/value").map(&:text)
-    expect(scopes).to eq(['all_model_zones', 'explicit_zone_names'])
+    expect(scopes).to eq(['all_model_zones', 'conditioned_model_zones', 'explicit_zone_names'])
     topologies = doc.get_elements("measure/arguments/argument[name='topology_measure']/choices/choice/value").map(&:text)
     expect(topologies).to include('hvac_ptac', 'hvac_doas', 'hvac_vav_hw_reheat')
   end
