@@ -80,8 +80,6 @@ class OSWArgPopulator
     BOSS.BOSS_logger.info("++++ populating measure create_bar_from_building_type_ratios ++++++++++++++")
     set_measure_argument = step_argument_setter(osw, "create_bar_from_building_type_ratios")
 
-
-
     # Add args
     # -  __SKIP__
     set_measure_argument.call("__SKIP__", false)
@@ -322,7 +320,7 @@ class OSWArgPopulator
       set_measure_argument.call("__SKIP__", true)
       return
     end
-    window_pane_type, fenestration_u_factor, solar_heat_gain_coefficient, visible_transmittance = window_data
+    window_pane_type, u_value_ip, shgc, vlt = window_data
 
     # Add args
     # -  __SKIP__
@@ -331,14 +329,14 @@ class OSWArgPopulator
     BOSS.BOSS_logger.info("|\t  set to #{window_pane_type}")
     set_measure_argument.call("window_pane_type", window_pane_type)
     BOSS.BOSS_logger.info("|\t- setting arg 'u_value_ip'...")
-    BOSS.BOSS_logger.info("|\t  set to #{fenestration_u_factor}")
-    set_measure_argument.call("u_value_ip", fenestration_u_factor)
+    BOSS.BOSS_logger.info("|\t  set to #{u_value_ip}")
+    set_measure_argument.call("u_value_ip", u_value_ip)
     BOSS.BOSS_logger.info("|\t- setting arg 'shgc'...")
-    BOSS.BOSS_logger.info("|\t  set to #{solar_heat_gain_coefficient}")
-    set_measure_argument.call("shgc", solar_heat_gain_coefficient)
+    BOSS.BOSS_logger.info("|\t  set to #{shgc}")
+    set_measure_argument.call("shgc", shgc)
     BOSS.BOSS_logger.info("|\t- setting arg 'vlt'...")
-    BOSS.BOSS_logger.info("|\t  set to #{visible_transmittance}")
-    set_measure_argument.call("vlt", visible_transmittance)
+    BOSS.BOSS_logger.info("|\t  set to #{vlt}")
+    set_measure_argument.call("vlt", vlt)
 
     BOSS.BOSS_logger.info('++++++++++++++++++++++++++++++++++ populated. +++++++++++++++++++++++++++++++++++++++')
     BOSS.BOSS_logger.info('')
@@ -358,6 +356,101 @@ class OSWArgPopulator
     end
     BOSS.BOSS_logger.info('++++++++++++++++++++++++++++++++++ populated. +++++++++++++++++++++++++++++++++++++++')
     BOSS.BOSS_logger.info('')
+  end
+
+  def self.populate_set_infiltration_by_ach_args(osw, bsync_reader)
+    BOSS.BOSS_logger.info("+++++++++++++++++++++ populating measure set_infiltration_by_ach +++++++++++++++++++++")
+    set_measure_argument = step_argument_setter(osw, "set_infiltration_by_ach")
+
+    BOSS.BOSS_logger.info("|\t- gathering measure requirements...")
+    BOSS.BOSS_logger.info("|\t|\t- getting air infiltration value...")
+    input_type, ach_value = bsync_reader.get_air_infiltration_value
+
+    # skip if no input_type
+    if input_type.nil?
+      BOSS.BOSS_logger.info("|\t|\t- skipping measure...")
+      set_measure_argument.call("__SKIP__", true)
+      return
+    end
+
+    # -  __SKIP__
+    set_measure_argument.call("__SKIP__", false)
+    # -  input_type
+    BOSS.BOSS_logger.info("|\t- setting arg 'input_type'...")
+    BOSS.BOSS_logger.info("|\t  set to #{input_type}")
+    set_measure_argument.call("input_type", input_type)
+    # -  ach_value
+    BOSS.BOSS_logger.info("|\t- setting arg 'ach_value'...")
+    BOSS.BOSS_logger.info("|\t  set to #{ach_value}")
+    set_measure_argument.call("ach_value", ach_value)
+    # n_factor is left at the measure's default, 20, as BuildingSync has no field for it
+
+    BOSS.BOSS_logger.info("++++++++++++++++++++++++++++++++++ populated. +++++++++++++++++++++++++++++++++++++++")
+    BOSS.BOSS_logger.info("")
+  end
+
+  def self.populate_modify_envelope_insulation(osw, bsync_reader)
+    BOSS.BOSS_logger.info("+++++++++++++++++++++++++++ populating measure modify_envelope_insulation +++++++++++++++++++++++")
+    osw[:steps].append({"measure_dir_name": "modify_envelope_insulation", "arguments": {}})
+    set_measure_argument = lambda {| key, value | OpenStudio::Extension.set_measure_argument(osw, "modify_envelope_insulation", key, value) }
+
+    # Add args
+    # -  __SKIP__
+    set_measure_argument.call("__SKIP__", false)
+
+    BOSS.BOSS_logger.info("|\t- gathering measure requirements...")
+    BOSS.BOSS_logger.info("|\t|\t- calculating wall r value and u factor...")
+    wall_target_rvalue, wall_target_uvalue = bsync_reader.get_wall_target_r_value_and_u_factor
+    BOSS.BOSS_logger.info("|\t|\t- calculating roof r value and u factor...")
+    roof_target_rvalue, roof_target_uvalue = bsync_reader.get_roof_target_r_value_and_u_factor
+
+    # The measure leaves walls or roof unchanged when it gets no value for them, so skip only when both are missing
+    no_wall_value = wall_target_rvalue.nil? && wall_target_uvalue.nil?
+    no_roof_value = roof_target_rvalue.nil? && roof_target_uvalue.nil?
+    if no_wall_value && no_roof_value
+      BOSS.BOSS_logger.info("|\t  measure requirements unmet. Skippping.")
+      BOSS.BOSS_logger.info('+++++++++++++++++++++++++++++++++++ skipped. ++++++++++++++++++++++++++++++++++++++++')
+      BOSS.BOSS_logger.info('')
+      set_measure_argument.call("__SKIP__", true)
+      return
+    end
+
+    # -  wall_target_rvalue
+    if wall_target_rvalue
+      BOSS.BOSS_logger.info("|\t- setting arg 'wall_target_rvalue'...")
+      BOSS.BOSS_logger.info("|\t  set to #{wall_target_rvalue}")
+      set_measure_argument.call("wall_target_rvalue", wall_target_rvalue)
+    # -  wall_target_rvalue
+    else
+      BOSS.BOSS_logger.info("|\t- skipping arg 'wall_target_rvalue' as it is blank")
+      if wall_target_uvalue
+        BOSS.BOSS_logger.info("|\t- setting arg 'wall_target_uvalue'...")
+        BOSS.BOSS_logger.info("|\t  set to #{wall_target_uvalue}")
+        set_measure_argument.call("wall_target_uvalue", wall_target_uvalue)
+      else
+        BOSS.BOSS_logger.info("|\t- skipping arg 'wall_target_uvalue' as it is blank")
+      end
+    end
+
+    # -  roof_target_rvalue
+    if roof_target_rvalue
+        BOSS.BOSS_logger.info("|\t- setting arg 'roof_target_rvalue'...")
+        BOSS.BOSS_logger.info("|\t  set to #{roof_target_rvalue}")
+        set_measure_argument.call("roof_target_rvalue", roof_target_rvalue)
+    # -  roof_target_uvalue
+    else
+      BOSS.BOSS_logger.info("|\t- skipping arg 'roof_target_rvalue' as it is blank")
+      if roof_target_uvalue
+        BOSS.BOSS_logger.info("|\t- setting arg 'roof_target_uvalue'...")
+        BOSS.BOSS_logger.info("|\t  set to #{roof_target_uvalue}")
+        set_measure_argument.call("roof_target_uvalue", roof_target_uvalue)
+      else
+        BOSS.BOSS_logger.info("|\t- skipping arg 'roof_target_uvalue' as it is blank")
+      end
+    end
+
+    BOSS.BOSS_logger.info("++++++++++++++++++++++++++++++++++ populated. +++++++++++++++++++++++++++++++++++++++")
+    BOSS.BOSS_logger.info("")
   end
 
   def self.populate_openstudio_results_args(osw, bsync_reader)

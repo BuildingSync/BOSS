@@ -183,6 +183,14 @@ module BOSS
       run_git(['-C', repo_dir, 'sparse-checkout', 'set', *measure_roots])
       run_git(%W[-C #{repo_dir} fetch --depth 1 origin #{repo_entry['ref']}])
       run_git(%W[-C #{repo_dir} checkout --force FETCH_HEAD])
+
+      # Save a tag or branch ref as a local tag, so verify_pinned_commit can look it up offline
+      ref = repo_entry['ref'].to_s
+      run_git(%W[-C #{repo_dir} update-ref refs/tags/#{ref} HEAD]) if !full_sha?(ref)
+    end
+
+    def full_sha?(ref)
+      ref.match?(/\A\h{40}\z/)
     end
 
     def local_repo?(repo_entry)
@@ -190,20 +198,26 @@ module BOSS
     end
 
     # After a manifest ref bump, an old vendor checkout would otherwise be used silently.
-    # Only full-SHA refs can be checked offline; tags and branches are not compared.
+    # A tag or branch is compared to the commit it pointed to when install_repo last ran for it.
     def verify_pinned_commit(repo_entry, repo_root)
       return if local_repo?(repo_entry)
-      return if !repo_entry['ref'].to_s.match?(/\A\h{40}\z/)
       return if !Dir.exist?(File.join(repo_root, '.git'))
 
-      stdout, _stderr, status = Open3.capture3('git', '-C', repo_root, 'rev-parse', 'HEAD')
-      return if !status.success?
+      installed = commit_at(repo_root, 'HEAD')
+      return if installed.nil?
 
-      installed = stdout.strip
-      return if installed.casecmp?(repo_entry['ref'])
+      ref = repo_entry['ref'].to_s
+      pinned = full_sha?(ref) ? ref.downcase : commit_at(repo_root, "refs/tags/#{ref}")
+      return if installed == pinned
 
       raise MeasureRepoError, "External measure repository '#{repo_entry['name']}' is installed at #{installed}, " \
                               "but #{@manifest_path} pins #{repo_entry['ref']}. Run `bundle exec rake measures:install_external`."
+    end
+
+    # @return [String, nil] the full SHA of the commit a git ref points to, or nil when the ref does not exist
+    def commit_at(repo_root, ref)
+      stdout, _stderr, status = Open3.capture3('git', '-C', repo_root, 'rev-parse', '--verify', "#{ref}^{commit}")
+      status.success? ? stdout.strip : nil
     end
 
     def repo_checkout_dir(repo_entry)

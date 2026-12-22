@@ -371,7 +371,7 @@ RSpec.describe 'Heating with terminal cooling' do
   describe 'BOSS::Boss.write_baseline_osw' do
     it 'writes the topology steps and a baseline report' do
       Dir.mktmpdir do |dir|
-        osw_path = BOSS::Boss.write_baseline_osw(l200_path, dir, nil, ASHRAE90_1, require_detailed: ['hvac'])
+        osw_path = BOSS::Boss.write_baseline_osw(l200_path, dir, openstudio_weather_file_path, ASHRAE90_1, require_detailed: ['hvac'])
         osw = JSON.parse(File.read(osw_path))
         step = osw['steps'].find { |s| s['measure_dir_name'] == 'apply_hvac_topology_to_zone_scope' }
         expect(JSON.parse(step['arguments']['topology_arguments_json'])).to eq('heating_source' => 'central_gas_furnace')
@@ -393,10 +393,10 @@ RSpec.describe 'Heating with terminal cooling' do
     it "raises with require_detailed ['hvac'] for the original XML, writing a failure report and removing the stale OSW" do
       Dir.mktmpdir do |dir|
         # An earlier topology write into the same folder.
-        BOSS::Boss.write_baseline_osw(l200_path, dir, nil, ASHRAE90_1)
+        BOSS::Boss.write_baseline_osw(l200_path, dir, openstudio_weather_file_path, ASHRAE90_1)
         report_path = File.join(dir, 'baseline', 'baseline_report.json')
         message = /\ADetailed HVAC required \(--require-detailed hvac\), but the baseline would use create_typical HVAC because:\n  - /
-        expect { BOSS::Boss.write_baseline_osw(original_path, dir, nil, ASHRAE90_1, require_detailed: ['hvac']) }
+        expect { BOSS::Boss.write_baseline_osw(original_path, dir, openstudio_weather_file_path, ASHRAE90_1, require_detailed: ['hvac']) }
           .to raise_error(BOSS::BaselineError, message) { |e| expect([e.stage, e.report_path]).to eq ['hvac_plan', report_path] }
         expect(Dir.children(dir)).to eq ['baseline']
         expect(Dir.children(File.join(dir, 'baseline'))).to eq ['baseline_report.json']
@@ -530,7 +530,7 @@ RSpec.describe 'Heating with terminal cooling: exhaust air recovery' do
       Dir.mktmpdir do |dir|
         path = File.join(dir, 'pair_hrv.xml')
         File.write(path, make_recovery(hvac_systems(l200_path), hrv, [furnace]).document.to_s)
-        BOSS::Boss.write_baseline_osw(path, dir, nil, ASHRAE90_1, require_detailed: ['hvac'])
+        BOSS::Boss.write_baseline_osw(path, dir, openstudio_weather_file_path, ASHRAE90_1, require_detailed: ['hvac'])
         hvac = JSON.parse(File.read(File.join(dir, 'baseline', 'baseline_report.json')))['hvac']
         expect(hvac['status']).to eq 'topology'
         expect(hvac['steps'].map { |s| s['measure_dir_name'] }).to eq ['apply_hvac_topology_to_zone_scope'] + recovery_steps + ['modify_existing_heat_recovery']
