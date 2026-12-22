@@ -779,8 +779,49 @@ module BOSS
           return window_pane_type, fenestration_u_factor, solar_heat_gain_coefficient, visible_transmittance
         end
       end
+      # no valid windows
       BOSS.BOSS_logger.info("|\t|\t|\t  No valid windows found")
       return nil
+    end
+
+    # AirInfiltrationValueUnits that set_infiltration_by_ach can use, and the measure's input_type for each
+    INFILTRATION_INPUT_TYPES = { 'ACH50' => 'ACH50', 'ACHnatural' => 'ACH_natural' }.freeze
+
+    # The first AirInfiltrationSystem that covers the whole modeled building and has a value above 0 in ACH50 or
+    # ACHnatural, leaving out proposed systems. The measure sets one value on the whole model, and fails the run
+    # on a value of 0 or less. A record with no LinkedPremises counts as the whole building.
+    # @return [Array] the measure's input_type (String) and ach_value (Float), or nil, nil when no record is usable
+    def get_air_infiltration_value
+      systems = _get_baseline_systems('Systems/AirInfiltrationSystems/AirInfiltrationSystem', 'air infiltration systems')
+      return nil, nil if systems.empty?
+
+      usable = []
+      systems.each do |system|
+        id = system.attributes['ID']
+        units = system.elements["#{@ns}AirInfiltrationValueUnits"]&.text&.strip
+        input_type = INFILTRATION_INPUT_TYPES[units]
+        value = Float(system.elements["#{@ns}AirInfiltrationValue"]&.text.to_s, exception: false)
+        next if input_type.nil? || value.nil? || value <= 0
+
+        premises = _get_plug_load_premises(system)
+        if premises.nil? || premises[:ids] != [:building]
+          BOSS.BOSS_logger.warn("|\t|\t|\t  #{id} does not cover the whole modeled building; not used")
+          next
+        end
+
+        usable << { id: id, input_type: input_type, value: value }
+      end
+
+      if usable.empty?
+        BOSS.BOSS_logger.warn("|\t|\t|\t  no whole-building AirInfiltrationSystem has a value above 0 in ACH50 or ACHnatural; infiltration from the file is not used")
+        return nil, nil
+      end
+
+      first = usable.first
+      if usable.length > 1
+        BOSS.BOSS_logger.warn("|\t|\t|\t  #{usable.length} air infiltration systems cover the whole building; using the first, #{first[:id]}")
+      end
+      return first[:input_type], first[:value]
     end
   end
 end

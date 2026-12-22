@@ -36,14 +36,12 @@ repos:
       - measures
       - resources/measures
 
-  # BuildingSync HVAC topology measures. Not released as a gem yet, so BOSS installs them from
-  # GitHub with rake measures:install_external. The ref is pinned to a commit on develop;
-  # switch to a release tag once buildingsync-measures-gem publishes one.
+  # BuildingSync measures (HVAC topology, envelope insulation, infiltration), installed from GitHub
+  # with rake measures:install_external.
   # To test against a local checkout instead, replace url/ref with
   # local_path: ../../buildingsync-measures-gem
   - name: buildingsync-measures-gem
     url: https://github.com/BuildingSync/buildingsync-measures-gem.git
-    # develop after merging PRs #8, #9 and #15 (zone exhaust fans no longer block topology create).
-    ref: 02ac7fa98377b22473663a12f02f2fed26176538
+    ref: v0.1.0
     measure_roots:
       - lib/measures
