@@ -436,12 +436,12 @@ class OSWArgPopulator
     # -  roof_target_uvalue
     else
       BOSS.BOSS_logger.info("|\t- skipping arg 'roof_target_rvalue' as it is blank")
-      if wall_target_uvalue
+      if roof_target_uvalue
         BOSS.BOSS_logger.info("|\t- setting arg 'roof_target_uvalue'...")
         BOSS.BOSS_logger.info("|\t  set to #{roof_target_uvalue}")
-        set_measure_argument.call("wall_target_uvalue", roof_target_uvalue)
+        set_measure_argument.call("roof_target_uvalue", roof_target_uvalue)
       else
-        BOSS.BOSS_logger.info("|\t- skipping arg 'wall_target_uvalue' as it is blank")
+        BOSS.BOSS_logger.info("|\t- skipping arg 'roof_target_uvalue' as it is blank")
       end
     end
 

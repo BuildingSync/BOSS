@@ -77,6 +77,35 @@ RSpec.describe OSWArgPopulator do
     end
   end
 
+  describe '.populate_modify_envelope_insulation' do
+    # the step's arguments when the reader finds these [R-value, U-factor] pairs
+    def envelope_arguments(wall, roof)
+      reader = instance_double(BOSS::BuildingSyncReader, get_wall_target_r_value_and_u_factor: wall,
+                                                         get_roof_target_r_value_and_u_factor: roof)
+      osw = { steps: [] }
+      described_class.populate_modify_envelope_insulation(osw, reader)
+      osw[:steps].first[:arguments]
+    end
+
+    it 'sets U-factors for both walls and roof' do
+      arguments = envelope_arguments([nil, 0.5], [nil, 0.2])
+
+      expect(arguments).to eq(__SKIP__: false, wall_target_uvalue: 0.5, roof_target_uvalue: 0.2)
+    end
+
+    it 'sets a wall R-value and a roof U-factor' do
+      arguments = envelope_arguments([2.3, nil], [nil, 0.2])
+
+      expect(arguments).to eq(__SKIP__: false, wall_target_rvalue: 2.3, roof_target_uvalue: 0.2)
+    end
+
+    it 'sets R-values for both walls and roof' do
+      arguments = envelope_arguments([2.3, nil], [5.3, nil])
+
+      expect(arguments).to eq(__SKIP__: false, wall_target_rvalue: 2.3, roof_target_rvalue: 5.3)
+    end
+  end
+
   describe '.append_step' do
     it 'appends at the end by default and keeps prepopulated argument types' do
       osw = { steps: [results_step] }
