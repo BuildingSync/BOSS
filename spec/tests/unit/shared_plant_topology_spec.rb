@@ -81,10 +81,8 @@ RSpec.describe 'PrimarySchool L200 shared heating plant' do
     require File.join(root, 'apply_hvac_topology_to_zone_scope/measure.rb')
     require File.join(root, 'hvac_packaged_rooftop_vav_hw_reheat/measure.rb')
     model = OpenStudio::Model::Model.new
-    keyed = HvacPackagedRooftopVavHwReheat.new.arguments(model).map(&:name).include?('heating_plant_id')
-    # Older pins can demonstrate clean-model sharing only; the keyed measure must also
-    # avoid an unrelated standards-named loop even when its temperature and fuel match.
-    decoy = Standard.build('90.1-2019').model_add_hw_loop(model, 'NaturalGas').handle.to_s if keyed
+    # The measure must not use this unrelated hot water loop, even though its temperature and fuel match.
+    decoy = Standard.build('90.1-2019').model_add_hw_loop(model, 'NaturalGas').handle.to_s
     zones = delivery_zones
     memberships = vavs.map { |r| zones.fetch(r.record_ids.first).sort }
     expect(memberships.map(&:size).sort).to eq([5, 5, 5, 7])
@@ -95,7 +93,7 @@ RSpec.describe 'PrimarySchool L200 shared heating plant' do
       binding = builder.build(result, operation: 'create', standards_template: '90.1-2019', zone_names: names)
       expect(binding.status).to eq(:bound)
       extra = JSON.parse(binding.step[:arguments].fetch(:topology_arguments_json, '{}'))
-      expect(extra['heating_plant_id']).to eq(keyed ? 'Boiler' : nil)
+      expect(extra['heating_plant_id']).to eq('Boiler')
       apply_step(model, binding.step)
     end
 
@@ -114,7 +112,7 @@ RSpec.describe 'PrimarySchool L200 shared heating plant' do
     plant = central.first.plantLoop.get
     expect(coils.map { |coil| coil.plantLoop.get.handle.to_s }.uniq).to eq([plant.handle.to_s])
     expect(plant.handle.to_s).not_to eq(decoy)
-    expect(plant.additionalProperties.getFeatureAsString('buildingsync.heating_plant_id').get).to eq('Boiler') if keyed
+    expect(plant.additionalProperties.getFeatureAsString('buildingsync.heating_plant_id').get).to eq('Boiler')
     boilers = plant.supplyComponents.map(&:to_BoilerHotWater).select(&:is_initialized)
     expect(boilers.map { |boiler| boiler.get.fuelType }).to eq(['NaturalGas'])
 

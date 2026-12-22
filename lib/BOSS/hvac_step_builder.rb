@@ -8,7 +8,6 @@
 
 require 'json'
 require 'BOSS/constants'
-require 'BOSS/external_measure_repo_manager'
 require 'BOSS/hvac_configuration_matcher'
 
 module BOSS
@@ -83,23 +82,12 @@ module BOSS
 
     private
 
-    # The wrapper loads its sibling topology measure and rejects unknown arguments. Older
-    # installations can still build the existing single-configuration, plant-empty baseline.
-    def keyed_pvav?
-      manager = ExternalMeasureRepoManager.new
-      roots = manager.local_measure_directories + manager.resolved_measure_directories
-      root = roots.find { |dir| File.file?(File.join(dir, BINDING_MEASURE, 'measure.rb')) }
-      return false unless root
-
-      metadata = File.join(root, PACKAGED_VAV, 'measure.xml')
-      File.file?(metadata) && REXML::Document.new(File.read(metadata)).elements['measure/arguments/argument[name="heating_plant_id"]']
-    end
-
     def step(result, operation, standards_template, zone_names)
       scope = zone_names ? { zone_scope: 'explicit_zone_names', zone_names_json: JSON.generate(zone_names.uniq) } : { zone_scope: 'all_model_zones' }
       arguments = { topology_measure: result.measure, operation: operation, **scope, standards_template: standards_template }
       extra = result.measure_arguments || {}
-      if operation == 'create' && result.measure == PACKAGED_VAV && result.plant_ids&.key?(:heating_plant) && keyed_pvav?
+      # The packaged VAV measure uses this ID to put air systems that share a boiler on one hot water loop
+      if operation == 'create' && result.measure == PACKAGED_VAV && result.plant_ids&.key?(:heating_plant)
         extra = extra.merge('heating_plant_id' => result.plant_ids.fetch(:heating_plant))
       end
       arguments[:topology_arguments_json] = JSON.generate(extra) if !extra.empty?
