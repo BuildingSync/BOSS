@@ -1234,6 +1234,20 @@ RSpec.describe 'BuildingSyncReader' do
       expect(u_factor).to eq nil
     end
 
+    it "works with a section that has no SectionType" do
+      # Set Up
+      section = _build_section("attic", [roof_1]).sub("<SectionType>attic</SectionType>", "")
+      doc = REXML::Document.new _wrap_doc([section], [roof_system_1])
+
+      # Action
+      buidingsync_reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+      r_value, u_factor = buidingsync_reader.get_roof_target_r_value_and_u_factor
+
+      # Assertion
+      expect(r_value).to eq 10 * 0.176110
+      expect(u_factor).to eq nil
+    end
+
     it "will ignore other sections if one is whole building" do
       # Set Up
       doc = REXML::Document.new _wrap_doc(
