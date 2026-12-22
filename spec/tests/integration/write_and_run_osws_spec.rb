@@ -42,31 +42,31 @@ test_configs = test_configs.select { |config| SMOKE_FILES.include?(config[0]) } 
 # template, known failure or nil]. A known failure is [pending reason, expected step error]: the example
 # is pending while it plans the expected measures and the workflow fails with that error. It fails on
 # a fallback or on any other error, and fails once it passes.
-# The l200_hvac/l200_*.xml files come from spec/files/v2.7.0/l200_hvac/generate.rb and use template 90.1-2013;
+# The l200_hvac/l200_*.xml files come from spec/files/v2.7.0/l200_hvac/generate.rb and use template 90.1-2010;
 # Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml is hand-written and uses DOE Ref Pre-1980.
 topology_configs = {
   'example-smalloffice-level2.xml' => [['hvac_packaged_rooftop_heat_pump'], 'DOE Ref 1980-2004'],
-  'example-smalloffice-level2-built-2012.xml' => [['hvac_packaged_rooftop_heat_pump'], '90.1-2013'],
-  'l200_hvac/l200_ptac.xml' => [['hvac_ptac'], '90.1-2013'],
-  'l200_hvac/l200_pthp.xml' => [['hvac_pthp'], '90.1-2013'],
-  'l200_hvac/l200_rtu_ac.xml' => [['hvac_packaged_rooftop_ac'], '90.1-2013'],
-  'l200_hvac/l200_rtu_hp_electric_backup.xml' => [['hvac_packaged_rooftop_heat_pump'], '90.1-2013'],
-  'l200_hvac/l200_rtu_hp_gas_backup.xml' => [['hvac_packaged_rooftop_heat_pump'], '90.1-2013'],
-  'l200_hvac/l200_warm_air_furnace.xml' => [['hvac_warm_air_furnace'], '90.1-2013'],
-  'l200_hvac/l200_packaged_vav_hw_reheat.xml' => [['hvac_packaged_rooftop_vav_hw_reheat'], '90.1-2013'],
-  'l200_hvac/l200_vav_hw_reheat.xml' => [['hvac_vav_hw_reheat'], '90.1-2013'],
-  'l200_hvac/l200_four_pipe_fan_coil.xml' => [['hvac_four_pipe_fan_coil'], '90.1-2013'],
-  'l200_hvac/l200_vrf.xml' => [['hvac_vrf'], '90.1-2013'],
-  'l200_hvac/l200_ptac_ventilation_only.xml' => [['hvac_ptac', 'hvac_ventilation_only'], '90.1-2013'],
-  'l200_hvac/l200_pthp_doas.xml' => [['hvac_pthp', 'hvac_doas'], '90.1-2013'],
-  'l200_hvac/l200_four_pipe_fan_coil_doas.xml' => [['hvac_four_pipe_fan_coil', 'hvac_doas'], '90.1-2013'],
-  'l200_hvac/l200_vrf_doas.xml' => [['hvac_vrf', 'hvac_doas'], '90.1-2013'],
-  'l200_hvac/l200_hot_water_baseboard_ptac.xml' => [['hvac_heating_with_terminal_cooling'], '90.1-2013'],
+  'example-smalloffice-level2-built-2012.xml' => [['hvac_packaged_rooftop_heat_pump'], '90.1-2010'],
+  'l200_hvac/l200_ptac.xml' => [['hvac_ptac'], '90.1-2010'],
+  'l200_hvac/l200_pthp.xml' => [['hvac_pthp'], '90.1-2010'],
+  'l200_hvac/l200_rtu_ac.xml' => [['hvac_packaged_rooftop_ac'], '90.1-2010'],
+  'l200_hvac/l200_rtu_hp_electric_backup.xml' => [['hvac_packaged_rooftop_heat_pump'], '90.1-2010'],
+  'l200_hvac/l200_rtu_hp_gas_backup.xml' => [['hvac_packaged_rooftop_heat_pump'], '90.1-2010'],
+  'l200_hvac/l200_warm_air_furnace.xml' => [['hvac_warm_air_furnace'], '90.1-2010'],
+  'l200_hvac/l200_packaged_vav_hw_reheat.xml' => [['hvac_packaged_rooftop_vav_hw_reheat'], '90.1-2010'],
+  'l200_hvac/l200_vav_hw_reheat.xml' => [['hvac_vav_hw_reheat'], '90.1-2010'],
+  'l200_hvac/l200_four_pipe_fan_coil.xml' => [['hvac_four_pipe_fan_coil'], '90.1-2010'],
+  'l200_hvac/l200_vrf.xml' => [['hvac_vrf'], '90.1-2010'],
+  'l200_hvac/l200_ptac_ventilation_only.xml' => [['hvac_ptac', 'hvac_ventilation_only'], '90.1-2010'],
+  'l200_hvac/l200_pthp_doas.xml' => [['hvac_pthp', 'hvac_doas'], '90.1-2010'],
+  'l200_hvac/l200_four_pipe_fan_coil_doas.xml' => [['hvac_four_pipe_fan_coil', 'hvac_doas'], '90.1-2010'],
+  'l200_hvac/l200_vrf_doas.xml' => [['hvac_vrf', 'hvac_doas'], '90.1-2010'],
+  'l200_hvac/l200_hot_water_baseboard_ptac.xml' => [['hvac_heating_with_terminal_cooling'], '90.1-2010'],
   'l200_hvac/Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml' => [['hvac_heating_with_terminal_cooling'], 'DOE Ref Pre-1980'],
   # Added after the others so that the shards of the entries above do not change.
-  'l200_hvac/l200_electric_baseboard_ptac.xml' => [['hvac_heating_with_terminal_cooling'], '90.1-2013'],
-  'l200_hvac/l200_ptac_hot_water_coil.xml' => [['hvac_heating_with_terminal_cooling'], '90.1-2013'],
-  'l200_hvac/l200_primaryschool_rtu_ac.xml' => [['hvac_packaged_rooftop_ac'], '90.1-2013']
+  'l200_hvac/l200_electric_baseboard_ptac.xml' => [['hvac_heating_with_terminal_cooling'], '90.1-2010'],
+  'l200_hvac/l200_ptac_hot_water_coil.xml' => [['hvac_heating_with_terminal_cooling'], '90.1-2010'],
+  'l200_hvac/l200_primaryschool_rtu_ac.xml' => [['hvac_packaged_rooftop_ac'], '90.1-2010']
 }
 
 # Final conditions that show which heating_source branch of hvac_heating_with_terminal_cooling ran.

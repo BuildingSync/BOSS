@@ -329,7 +329,7 @@ RSpec.describe BOSS::BaselineHvacPlanner do
 
   {
     'example-smalloffice-level2.xml' => 'DOE Ref 1980-2004',
-    'example-smalloffice-level2-built-2012.xml' => '90.1-2013'
+    'example-smalloffice-level2-built-2012.xml' => '90.1-2010'
   }.each do |file_name, template|
     it "plans topology HVAC for #{file_name} with #{template}" do
       path = File.expand_path("../../files/v2.7.0/#{file_name}", __dir__)
@@ -762,7 +762,7 @@ RSpec.describe BOSS::BaselineHvacPlanner do
       reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
       plan = described_class.new.plan(reader.get_hvac_systems_xml, reader.get_standard_template)
 
-      expect(reader.get_standard_template).to eq('90.1-2019')
+      expect(reader.get_standard_template).to eq('90.1-2016')
       expect(plan.status).to eq(:topology), plan.messages.join("\n")
       expect(plan.steps.first[:arguments]).to include(topology_measure: 'hvac_packaged_rooftop_heat_pump',
                                                       topology_arguments_json: '{"supplemental_heating_fuel":"NaturalGas"}')

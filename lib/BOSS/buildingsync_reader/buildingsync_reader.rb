@@ -336,12 +336,14 @@ module BOSS
           return "DEER 2020"
 
         elsif (@standard_to_be_used == ASHRAE90_1)
+          # Same year ranges as URBANopt: the newest 90.1 edition published before the building's year
           return "DOE Ref Pre-1980" if built_year < 1980
-          return "DOE Ref 1980-2004" if built_year >= 1980 && built_year < 2004
-          return "90.1-2007" if built_year >= 2004 && built_year < 2007
-          return "90.1-2010" if built_year >= 2007 && built_year < 2010
-          return "90.1-2013" if built_year >= 2010 && built_year < 2013
-          return "90.1-2016" if built_year >= 2013 && built_year < 2016
+          return "DOE Ref 1980-2004" if built_year <= 2004
+          return "90.1-2004" if built_year <= 2007
+          return "90.1-2007" if built_year <= 2010
+          return "90.1-2010" if built_year <= 2013
+          return "90.1-2013" if built_year <= 2016
+          return "90.1-2016" if built_year <= 2019
           return "90.1-2019"
         end
       end

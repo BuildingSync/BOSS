@@ -319,6 +319,32 @@ RSpec.describe 'BuildingSyncReader' do
   end
 
   describe 'get_standard_template should' do
+    def template_for(years)
+      doc = REXML::Document.new wrap_in_site("<Buildings><Building>#{years}</Building></Buildings>")
+      BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).get_standard_template
+    end
+
+    # the first and last year of each range
+    {
+      1979 => 'DOE Ref Pre-1980',
+      1980 => 'DOE Ref 1980-2004', 2004 => 'DOE Ref 1980-2004',
+      2005 => '90.1-2004', 2007 => '90.1-2004',
+      2008 => '90.1-2007', 2010 => '90.1-2007',
+      2011 => '90.1-2010', 2013 => '90.1-2010',
+      2014 => '90.1-2013', 2016 => '90.1-2013',
+      2017 => '90.1-2016', 2019 => '90.1-2016',
+      2020 => '90.1-2019'
+    }.each do |year, template|
+      it "use #{template} for a building built in #{year}" do
+        expect(template_for("<YearOfConstruction>#{year}</YearOfConstruction>")).to eq template
+      end
+    end
+
+    it 'use the last major remodel year when there is one' do
+      years = '<YearOfConstruction>1954</YearOfConstruction><YearOfLastMajorRemodel>2012</YearOfLastMajorRemodel>'
+
+      expect(template_for(years)).to eq '90.1-2010'
+    end
   end
 
   describe 'get_floor_to_floor_height should' do

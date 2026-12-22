@@ -96,7 +96,7 @@ RSpec.describe 'L200 HVAC fixtures' do
     expect(reader.get_building_type_and_bar_division_method.first).to eq('PrimarySchool')
     plan = BOSS::BaselineHvacPlanner.new.plan(reader.get_hvac_systems_xml, reader.get_standard_template, building: reader.building_xml)
     expect(plan.status).to eq(:topology), plan.messages.join("\n")
-    expect(plan.steps.first[:arguments]).to include(topology_measure: 'hvac_packaged_rooftop_ac', standards_template: '90.1-2013')
+    expect(plan.steps.first[:arguments]).to include(topology_measure: 'hvac_packaged_rooftop_ac', standards_template: '90.1-2010')
   end
 
   generated.each do |path|
