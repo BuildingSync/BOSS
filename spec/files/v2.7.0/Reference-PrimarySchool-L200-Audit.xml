@@ -5818,7 +5818,7 @@
                             <MinimumDimmingLightFraction>0.300000</MinimumDimmingLightFraction>
                         </DimmingCapability>
                         <PercentPremisesServed>1.000000</PercentPremisesServed>
-                        <InstalledPower>1.1407910400</InstalledPower>
+                        <InstalledPower>11.407910400</InstalledPower>
                         <LampPower>32.000000</LampPower>
                         <NumberOfLampsPerBallast>2</NumberOfLampsPerBallast>
                         <NumberOfBallastsPerLuminaire>1.000000</NumberOfBallastsPerLuminaire>
