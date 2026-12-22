@@ -29,6 +29,11 @@ module RValueAndUFactorCalculator
     # calculate weighted average
     else
       total_area = (data_by_id.map {|k, v| v[:area]}).sum
+      if total_area <= 0
+        BOSS.BOSS_logger.warn("|\t|\t|\t|\t  Cannot calculate weighted #{field_to_sum} as no #{system_name} has an area above 0")
+        return nil
+      end
+
       sum = (data_by_id.map{|k, v|  v[field_to_sum.to_sym] * (v[:area] / total_area)}).sum
       BOSS.BOSS_logger.info("|\t|\t|\t|\t  weighted average of #{field_to_sum} calculated to be #{sum}")
 

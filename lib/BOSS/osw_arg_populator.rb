@@ -404,11 +404,15 @@ class OSWArgPopulator
     BOSS.BOSS_logger.info("|\t|\t- calculating roof r value and u factor...")
     roof_target_rvalue, roof_target_uvalue = bsync_reader.get_roof_target_r_value_and_u_factor
 
-    if (wall_target_rvalue.nil? && wall_target_uvalue.nil?) || (roof_target_rvalue.nil? && roof_target_uvalue.nil?)
+    # The measure leaves walls or roof unchanged when it gets no value for them, so skip only when both are missing
+    no_wall_value = wall_target_rvalue.nil? && wall_target_uvalue.nil?
+    no_roof_value = roof_target_rvalue.nil? && roof_target_uvalue.nil?
+    if no_wall_value && no_roof_value
       BOSS.BOSS_logger.info("|\t  measure requirements unmet. Skippping.")
       BOSS.BOSS_logger.info('+++++++++++++++++++++++++++++++++++ skipped. ++++++++++++++++++++++++++++++++++++++++')
       BOSS.BOSS_logger.info('')
       set_measure_argument.call("__SKIP__", true)
+      return
     end
 
     # -  wall_target_rvalue

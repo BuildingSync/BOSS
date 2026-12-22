@@ -104,6 +104,24 @@ RSpec.describe OSWArgPopulator do
 
       expect(arguments).to eq(__SKIP__: false, wall_target_rvalue: 2.3, roof_target_rvalue: 5.3)
     end
+
+    it 'sets only the walls when there is no roof value' do
+      arguments = envelope_arguments([2.3, nil], [nil, nil])
+
+      expect(arguments).to eq(__SKIP__: false, wall_target_rvalue: 2.3)
+    end
+
+    it 'sets only the roof when there is no wall value' do
+      arguments = envelope_arguments([nil, nil], [nil, 0.2])
+
+      expect(arguments).to eq(__SKIP__: false, roof_target_uvalue: 0.2)
+    end
+
+    it 'skips the step when there is no wall or roof value' do
+      arguments = envelope_arguments([nil, nil], [nil, nil])
+
+      expect(arguments).to eq(__SKIP__: true)
+    end
   end
 
   describe '.append_step' do
