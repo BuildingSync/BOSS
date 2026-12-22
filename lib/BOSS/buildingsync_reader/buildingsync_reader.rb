@@ -676,7 +676,7 @@ module BOSS
     end
 
     #  if that didn't work, try all the non whole building sections
-    sections = sections.filter {|s| s.elements["#{@ns}SectionType"].text != "Whole building"}
+    sections = sections.filter {|s| s.elements["#{@ns}SectionType"]&.text != "Whole building"}
     BOSS.BOSS_logger.info("|\t|\t|\t  Attempting to get r value of non 'Whole Building' sections...")
       # require 'pry'; binding.pry
     r_value, u_factor = _get_target_r_value_and_u_factor_for_sections(sections, systems, system_name, section_id_path, section_id_name, area_path, r_value_path, u_factor_path)

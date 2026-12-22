@@ -1234,6 +1234,65 @@ RSpec.describe 'BuildingSyncReader' do
       expect(u_factor).to eq nil
     end
 
+    it "works with a section that has no SectionType" do
+      # Set Up
+      section = _build_section("attic", [roof_1]).sub("<SectionType>attic</SectionType>", "")
+      doc = REXML::Document.new _wrap_doc([section], [roof_system_1])
+
+      # Action
+      buidingsync_reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+      r_value, u_factor = buidingsync_reader.get_roof_target_r_value_and_u_factor
+
+      # Assertion
+      expect(r_value).to eq 10 * 0.176110
+      expect(u_factor).to eq nil
+    end
+
+    it "finds no value when the roof has no area" do
+      # Set Up
+      roof = roof_1.sub("<RoofArea>100</RoofArea>", "")
+      doc = REXML::Document.new _wrap_doc([_build_section("attic", [roof])], [roof_system_1])
+
+      # Action
+      buidingsync_reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+      r_value, u_factor = buidingsync_reader.get_roof_target_r_value_and_u_factor
+
+      # Assertion
+      expect(r_value).to eq nil
+      expect(u_factor).to eq nil
+    end
+
+    it "finds no value when the roof area is 0" do
+      # Set Up
+      roof = roof_1.sub("<RoofArea>100</RoofArea>", "<RoofArea>0</RoofArea>")
+      doc = REXML::Document.new _wrap_doc([_build_section("attic", [roof])], [roof_system_1])
+
+      # Action
+      buidingsync_reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+      r_value, u_factor = buidingsync_reader.get_roof_target_r_value_and_u_factor
+
+      # Assertion
+      expect(r_value).to eq nil
+      expect(u_factor).to eq nil
+    end
+
+    it "leaves out a roof that has no area" do
+      # Set Up
+      roof_without_area = roof_1.sub("<RoofArea>100</RoofArea>", "")
+      doc = REXML::Document.new _wrap_doc(
+        [_build_section("attic", [roof_without_area, roof_2])],
+        [roof_system_1, roof_system_2]
+      )
+
+      # Action
+      buidingsync_reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+      r_value, u_factor = buidingsync_reader.get_roof_target_r_value_and_u_factor
+
+      # Assertion
+      expect(r_value).to eq 5 * 0.176110
+      expect(u_factor).to eq nil
+    end
+
     it "will ignore other sections if one is whole building" do
       # Set Up
       doc = REXML::Document.new _wrap_doc(
