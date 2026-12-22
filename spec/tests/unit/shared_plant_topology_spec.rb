@@ -74,8 +74,10 @@ RSpec.describe 'PrimarySchool L200 shared heating plant' do
   end
 
   it 'builds four separate PVAV air systems with all central and terminal coils on one boiler after reload' do
-    roots = BOSS::ExternalMeasureRepoManager.new.resolved_measure_directories(require_installed: true)
+    roots = BOSS::ExternalMeasureRepoManager.new.resolved_measure_directories
     root = roots.find { |dir| File.file?(File.join(dir, 'apply_hvac_topology_to_zone_scope/measure.rb')) }
+    skip 'external measures are not installed (rake measures:install_external)' if root.nil?
+
     require File.join(root, 'apply_hvac_topology_to_zone_scope/measure.rb')
     require File.join(root, 'hvac_packaged_rooftop_vav_hw_reheat/measure.rb')
     model = OpenStudio::Model::Model.new
