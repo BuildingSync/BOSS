@@ -1502,6 +1502,58 @@ RSpec.describe 'BuildingSyncReader' do
       expect(r_value).to eq 10 * 0.176110
     end
 
+    it "ignores a roof system that no section uses and that has no value" do
+      doc = REXML::Document.new _wrap_doc(
+        [_build_section("attic", [roof_1])],
+        [roof_system_1, '<RoofSystem ID="Unused"></RoofSystem>']
+      )
+
+      r_value, _u_factor = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).get_roof_target_r_value_and_u_factor
+
+      expect(r_value).to eq 10 * 0.176110
+    end
+
+    it "uses the other roofs, with a warning, when half of the roof area has no value" do
+      # Roof1 and Roof2 are 100 ft2 each
+      doc = REXML::Document.new _wrap_doc(
+        [_build_section("attic", [roof_1, roof_2.sub("300", "100")])],
+        ['<RoofSystem ID="Roof1"></RoofSystem>', roof_system_2]
+      )
+      expect(BOSS.BOSS_logger).to receive(:warn).with(/do not have an r_value, so the average of the others is used.*Roof1/)
+
+      r_value, _u_factor = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).get_roof_target_r_value_and_u_factor
+
+      expect(r_value).to eq 5 * 0.176110
+    end
+
+    it "finds no value, with a warning, when more than half of the roof area has no value" do
+      # Roof1 is 100 ft2 and Roof2 is 101 ft2
+      doc = REXML::Document.new _wrap_doc(
+        [_build_section("attic", [roof_1, roof_2.sub("300", "101")])],
+        [roof_system_1, '<RoofSystem ID="Roof2"></RoofSystem>']
+      )
+      expect(BOSS.BOSS_logger).to receive(:warn).with(/more than half of the Roof area has no r_value.*Roof2/)
+
+      r_value, _u_factor = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).get_roof_target_r_value_and_u_factor
+
+      expect(r_value).to be_nil
+    end
+
+    it "uses the U-factors when more of the roof has a U-factor than an R-value" do
+      # only Roof2 has an R-value, and both roofs have a U-factor
+      doc = REXML::Document.new _wrap_doc(
+        [_build_section("attic", [roof_1, roof_2])],
+        ['<RoofSystem ID="Roof1"><RoofUFactor>0.1</RoofUFactor></RoofSystem>',
+         '<RoofSystem ID="Roof2"><RoofRValue>5</RoofRValue><RoofUFactor>0.2</RoofUFactor></RoofSystem>']
+      )
+
+      r_value, u_factor = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).get_roof_target_r_value_and_u_factor
+
+      expect(r_value).to be_nil
+      # (100 * 0.1 + 300 * 0.2) / 400 = 0.175
+      expect(u_factor).to be_within(0.0001).of(0.175 * 5.678263)
+    end
+
     it "works with a section that has no SectionType" do
       # Set Up
       section = _build_section("attic", [roof_1]).sub("<SectionType>attic</SectionType>", "")

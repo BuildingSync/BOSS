@@ -1,4 +1,7 @@
 module RValueAndUFactorCalculator
+  # Smallest share of the wall (or roof) area that must have a value for the average to be used
+  MINIMUM_ENVELOPE_COVERAGE = 0.5
+
   def zip_envelope_data(section_ids, systems, area_path, r_value_path, u_factor_path, system_name)
     # pair systems and sections, agg data
     data_by_id = Hash.new { |h, k| h[k] = {area: 0, r_value: nil, u_factor: nil} }
@@ -19,27 +22,38 @@ module RValueAndUFactorCalculator
   end
 
   def get_sum_weighted_by_area(data_by_id, field_to_sum, system_name)
-    # check all pairs complete
+    # check which have a value
+    total_area = (data_by_id.map {|k, v| v[:area]}).sum
     missing_data = data_by_id.filter {|key, value| value[field_to_sum.to_sym].nil?}
+    data_by_id = data_by_id.reject {|key, value| missing_data.key?(key)}
+    known_area = (data_by_id.map {|k, v| v[:area]}).sum
     # require 'pry'; binding.pry;
-    if !missing_data.empty?
+    if data_by_id.empty?
       BOSS.BOSS_logger.info("|\t|\t|\t|\t  Cannot calculate weighted #{field_to_sum} as these #{system_name} do not have an #{field_to_sum}: #{missing_data.keys}")
 
       return nil
     # calculate weighted average
     else
-      total_area = (data_by_id.map {|k, v| v[:area]}).sum
       if total_area <= 0
         BOSS.BOSS_logger.warn("|\t|\t|\t|\t  Cannot calculate weighted #{field_to_sum} as no #{system_name} has an area above 0")
         return nil
       end
 
+      # leave out types that these sections don't use
+      missing_data = missing_data.filter {|key, value| value[:area] > 0}
+      if known_area < total_area * MINIMUM_ENVELOPE_COVERAGE
+        BOSS.BOSS_logger.warn("|\t|\t|\t|\t  Cannot calculate weighted #{field_to_sum} as more than half of the #{system_name} area has no #{field_to_sum}: #{missing_data.keys}")
+        return nil
+      elsif !missing_data.empty?
+        BOSS.BOSS_logger.warn("|\t|\t|\t|\t  These #{system_name} do not have an #{field_to_sum}, so the average of the others is used for them: #{missing_data.keys}")
+      end
+
       if field_to_sum == "r_value"
         # heat loss follows area / R, so average 1/R rather than R
         heat_loss = (data_by_id.filter{|k, v| v[:area] > 0}.map{|k, v| v[:area] / v[:r_value]}).sum
-        sum = total_area / heat_loss
+        sum = known_area / heat_loss
       else
-        sum = (data_by_id.map{|k, v|  v[field_to_sum.to_sym] * (v[:area] / total_area)}).sum
+        sum = (data_by_id.map{|k, v|  v[field_to_sum.to_sym] * (v[:area] / known_area)}).sum
       end
       BOSS.BOSS_logger.info("|\t|\t|\t|\t  weighted average of #{field_to_sum} calculated to be #{sum}")
 
@@ -67,11 +81,15 @@ module RValueAndUFactorCalculator
     # pair systems and sections, agg data
     data_by_id = zip_envelope_data(section_ids, systems, area_path, r_value_path, u_factor_path, system_name)
 
+    # R-values leave out air films and U-factors include them, so use the one given for more of the area, not a mix
+    r_value_area = (data_by_id.map {|k, v| v[:r_value].nil? ? 0 : v[:area]}).sum
+    u_factor_area = (data_by_id.map {|k, v| v[:u_factor].nil? ? 0 : v[:area]}).sum
+
     # calculate r value
-    r_value = get_sum_weighted_by_area(data_by_id, "r_value", system_name)
+    r_value = get_sum_weighted_by_area(data_by_id, "r_value", system_name) if r_value_area >= u_factor_area
 
     # calculate u factor
-    u_factor = get_sum_weighted_by_area(data_by_id, "u_factor", system_name)
+    u_factor = get_sum_weighted_by_area(data_by_id, "u_factor", system_name) if r_value.nil?
 
     return (r_value.nil?? nil:  r_value * 0.176110), (u_factor.nil?? nil:  u_factor * 5.678263)
   end
