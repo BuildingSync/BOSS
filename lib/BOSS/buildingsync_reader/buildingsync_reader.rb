@@ -510,6 +510,9 @@ module BOSS
     # Plug load density (W/ft2) above which a single PlugLoad is logged as a possible unit mistake
     PLUG_LOAD_RECORD_WARNING = 10
 
+    # Smallest share of the building's floor area that PlugLoads must cover to be used for the whole building
+    PLUG_LOAD_MINIMUM_COVERAGE = 0.5
+
     # Plug load density for the whole building, in W/ft2, from /Systems/PlugLoads/PlugLoad/WeightedAverageLoad,
     # leaving out proposed systems.
     #
@@ -525,7 +528,7 @@ module BOSS
     # So one PlugLoad per Section gives the area-weighted average of the Sections. A premises' floor area is
     # the FloorAreas on its link when given, else its own FloorAreas (a ThermalZone's is the sum of its Spaces).
     # @return [Float, nil] nil when there is no existing PlugLoad for the modeled Building, one has no numeric
-    #   WeightedAverageLoad, or a floor area needed to weight them is missing
+    #   WeightedAverageLoad, a floor area needed to weight them is missing, or they cover too little of the building
     def get_plug_load_density
       BOSS.BOSS_logger.info("|\t|\t|\t- finding all plug load systems weighted average load...")
       plug_loads = _get_baseline_systems('Systems/PlugLoads/PlugLoad', 'plug loads')
@@ -557,6 +560,8 @@ module BOSS
         end
       end
 
+      return nil if _plug_loads_cover_too_little?(premises)
+
       # on the same premises, densities add up and no floor area is needed
       return densities.sum if premises.map { |p| p[:ids] }.uniq.length == 1
 
@@ -576,6 +581,29 @@ module BOSS
       covered_area = covered.key?(:building) ? covered[:building] : _get_outermost_premises(covered.keys).sum { |id| covered[id] }
       BOSS.BOSS_logger.info("|\t|\t|\t  #{watts.round(1)} W over #{covered_area.round(1)} ft2")
       return watts / covered_area
+    end
+
+    # The measure sets one density on the whole building, so a PlugLoad for one room, such as a server room, must
+    # not stand for all of it.
+    # @param premises [Array<Hash>] the _get_plug_load_premises of each PlugLoad
+    # @return [Boolean] true when they cover less than PLUG_LOAD_MINIMUM_COVERAGE of the building, false when they
+    #   cover enough or a floor area is missing, so it can't be checked
+    def _plug_loads_cover_too_little?(premises)
+      ids = premises.flat_map { |p| p[:ids] }.uniq
+      return false if ids.include?(:building)
+
+      areas = _get_outermost_premises(ids).map do |id|
+        # when PlugLoads give different areas for the same premises, use the largest
+        linked = premises.select { |p| p[:ids].include?(id) }
+        linked.map { |p| p[:link_areas][id] || _get_premises_floor_area(id) || 0 }.max
+      end
+      building_area = get_total_floor_area(4)
+      return false if building_area.nil? || areas.any? { |area| area <= 0 }
+      return false if areas.sum >= building_area * PLUG_LOAD_MINIMUM_COVERAGE
+
+      BOSS.BOSS_logger.warn("|\t|\t|\t  plug loads cover only #{areas.sum.round} of the building's #{building_area.round} ft2, " \
+                            "too little to use for the whole building; the template EPD is kept")
+      true
     end
 
     # Also used for LightingSystems, FenestrationSystems and AirInfiltrationSystems, whose LinkedPremises have the same form.

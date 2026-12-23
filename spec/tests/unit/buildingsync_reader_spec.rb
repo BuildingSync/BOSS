@@ -702,11 +702,11 @@ RSpec.describe 'BuildingSyncReader' do
     end
 
     it 'use one PlugLoad linked to a Section as the density' do
-      expect(reader_with_sections(plug_load('PlugLoad-1', 0.63, section_link('Section-A'))).get_plug_load_density).to eq 0.63
+      expect(reader_with_sections(plug_load('PlugLoad-1', 0.63, section_link('Section-B'))).get_plug_load_density).to eq 0.63
     end
 
     it 'add up PlugLoads on the same Section' do
-      plug_loads = plug_load('PlugLoad-1', 0.5, section_link('Section-A')) + plug_load('PlugLoad-2', 0.25, section_link('Section-A'))
+      plug_loads = plug_load('PlugLoad-1', 0.5, section_link('Section-B')) + plug_load('PlugLoad-2', 0.25, section_link('Section-B'))
       expect(reader_with_sections(plug_loads).get_plug_load_density).to eq 0.75
     end
 
@@ -718,8 +718,28 @@ RSpec.describe 'BuildingSyncReader' do
 
     it 'average over the Sections the PlugLoads cover, not the whole building' do
       plug_loads = plug_load('PlugLoad-A', 2, section_link('Section-A')) + plug_load('PlugLoad-B', 1, section_link('Section-B'))
-      reader = reader_with_sections(plug_loads, building_area: 10000)
+      # the Sections are 4000 ft2, exactly half of the building
+      reader = reader_with_sections(plug_loads, building_area: 8000)
       expect(reader.get_plug_load_density).to eq 1.25
+    end
+
+    it 'use the largest area when PlugLoads give different areas for the same Section' do
+      small_link = "<Section><LinkedSectionID IDref=\"Section-B\">#{gross(300)}</LinkedSectionID></Section>"
+      plug_loads = plug_load('PlugLoad-1', 1, section_link('Section-B')) + plug_load('PlugLoad-2', 2, small_link)
+      # Section-B is 3000 of the building's 4000 ft2, so PlugLoad-1 covers enough of it
+      expect(reader_with_sections(plug_loads).get_plug_load_density).to eq 3
+    end
+
+    it 'return nil, with a warning, when the PlugLoads cover less than half of the building' do
+      # Section-A is 1000 of the building's 4000 ft2
+      server_room = plug_load('PlugLoad-A', 20, section_link('Section-A'))
+      expect(BOSS.BOSS_logger).to receive(:warn).with(/plug loads cover only 1000 of the building's 4000 ft2/)
+      expect(reader_with_sections(server_room).get_plug_load_density).to be_nil
+
+      # Section-A and Section-B are 4000 of the building's 10000 ft2
+      plug_loads = plug_load('PlugLoad-A', 2, section_link('Section-A')) + plug_load('PlugLoad-B', 1, section_link('Section-B'))
+      expect(BOSS.BOSS_logger).to receive(:warn).with(/plug loads cover only 4000 of the building's 10000 ft2/)
+      expect(reader_with_sections(plug_loads, building_area: 10000).get_plug_load_density).to be_nil
     end
 
     it 'count a PlugLoad linked to several Sections over all of them' do
@@ -807,7 +827,7 @@ RSpec.describe 'BuildingSyncReader' do
 
     it 'count a Space inside a covered Section once in the covered area' do
       buildings = <<~XML
-        <Building ID="Building-1">#{gross(4000)}<Sections>
+        <Building ID="Building-1">#{gross(1500)}<Sections>
           <Section ID="Section-A">#{gross(1000)}<ThermalZones><ThermalZone ID="TZ-1"><Spaces>
             <Space ID="Space-1">#{gross(200)}</Space>
           </Spaces></ThermalZone></ThermalZones></Section>
