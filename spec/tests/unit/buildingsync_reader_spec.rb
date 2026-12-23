@@ -186,6 +186,27 @@ RSpec.describe 'BuildingSyncReader' do
       expect(File.basename(epw_file_path)).to eq "USA_CA_San.Deigo-Brown.Field.Muni.AP.722904_TMY3.epw"
     end
 
+    it "get from climate zones 7 and 8, which BuildingSync gives without a letter" do
+      weather_files = {
+        "7" => "USA_MN_International.Falls.Intl.AP.727470_TMY3.epw",
+        "8" => "USA_AK_Fairbanks.Intl.AP.702610_TMY3.epw"
+      }
+      weather_files.each do |zone, weather_file|
+        doc = REXML::Document.new wrap_in_site(<<~XML)
+          <Buildings>
+            <Building>
+              <ClimateZoneType><ASHRAE><ClimateZone>#{zone}</ClimateZone></ASHRAE></ClimateZoneType>
+            </Building>
+          </Buildings>
+        XML
+
+        buidingsync_reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+
+        expect(buidingsync_reader.get_climate_zone).to eq "ASHRAE 169-2013-#{zone}A"
+        expect(File.basename(buidingsync_reader.get_epw_file_path)).to eq weather_file
+      end
+    end
+
     it "return nil" do
     end
   end

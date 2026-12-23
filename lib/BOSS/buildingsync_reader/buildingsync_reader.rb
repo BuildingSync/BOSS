@@ -82,6 +82,8 @@ module BOSS
       end
 
       def _format_climate_zone(climate_zone, type)
+        # BuildingSync has zones 7 and 8 without a letter; OpenStudio only accepts them with one
+        climate_zone += "A" if type == "ASHRAE" && ["7", "8"].include?(climate_zone)
         return "ASHRAE 169-2013-#{climate_zone}" if type == "ASHRAE"
         return "CEC T24-CEC#{climate_zone.gsub('Climate Zone', '').strip}" if type == "CaliforniaTitle24"
       end
