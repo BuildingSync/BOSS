@@ -460,6 +460,78 @@ RSpec.describe 'BuildingSyncReader' do
       expect(buidingsync_reader.get_total_installed_power).to eq 5
     end
 
+    it 'leave out outside lighting, even without InstalledPower' do
+      doc = REXML::Document.new wrap_in_systems(<<~XML)
+        <LightingSystems>
+          <LightingSystem ID="Office">
+            <InstalledPower>2</InstalledPower>
+            <OutsideLighting>false</OutsideLighting>
+          </LightingSystem>
+          <LightingSystem ID="Parking">
+            <InstalledPower>3</InstalledPower>
+            <OutsideLighting>true</OutsideLighting>
+          </LightingSystem>
+          <LightingSystem ID="Facade">
+            <OutsideLighting>true</OutsideLighting>
+          </LightingSystem>
+        </LightingSystems>
+      XML
+
+      reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+
+      expect(reader.get_total_installed_power).to eq 2
+    end
+
+    it 'return nil when all lighting is outside' do
+      doc = REXML::Document.new wrap_in_systems(<<~XML)
+        <LightingSystems>
+          <LightingSystem ID="Parking">
+            <InstalledPower>3</InstalledPower>
+            <OutsideLighting>true</OutsideLighting>
+          </LightingSystem>
+        </LightingSystems>
+      XML
+
+      reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+
+      expect(reader.get_total_installed_power).to be_nil
+    end
+
+    it 'leave out lighting that serves only another building' do
+      doc = REXML::Document.new(<<~XML)
+        <BuildingSync>
+          <Facilities>
+            <Facility>
+              <Sites>
+                <Site>
+                  <Buildings>
+                    <Building ID="Building-1"/>
+                    <Building ID="Building-2"/>
+                  </Buildings>
+                </Site>
+              </Sites>
+              <Systems>
+                <LightingSystems>
+                  <LightingSystem ID="Lighting-1">
+                    <InstalledPower>2</InstalledPower>
+                    <LinkedPremises><Building><LinkedBuildingID IDref="Building-1"/></Building></LinkedPremises>
+                  </LightingSystem>
+                  <LightingSystem ID="Lighting-2">
+                    <InstalledPower>3</InstalledPower>
+                    <LinkedPremises><Building><LinkedBuildingID IDref="Building-2"/></Building></LinkedPremises>
+                  </LightingSystem>
+                </LightingSystems>
+              </Systems>
+            </Facility>
+          </Facilities>
+        </BuildingSync>
+      XML
+
+      reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+
+      expect(reader.get_total_installed_power).to eq 2
+    end
+
     it "return nil if any LightingSystem has nil InstalledPower" do
       # Set Up
       doc = REXML::Document.new wrap_in_systems(<<~XML)

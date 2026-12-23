@@ -464,14 +464,16 @@ module BOSS
       systems
     end
 
-    # get sum of /Systems/LightingSystems/LightingSystem/InstalledPower, leaving out proposed systems
-    # @return [Float, nil] nil when there is no existing LightingSystem or one has no InstalledPower
+    # get sum of /Systems/LightingSystems/LightingSystem/InstalledPower, leaving out proposed systems, outside
+    # lighting and lighting that serves only other buildings
+    # @return [Float, nil] nil when there is no existing indoor LightingSystem or one has no InstalledPower
     def get_total_installed_power
       # if no lighting systems, return nil
       BOSS.BOSS_logger.info("|\t|\t|\t- finding all lighting system installed power...")
       lighting_systems = _get_baseline_systems('Systems/LightingSystems/LightingSystem', 'lighting systems')
+      lighting_systems = lighting_systems.select { |system| _lights_modeled_building?(system) }
       if lighting_systems.empty?
-        BOSS.BOSS_logger.info("|\t|\t|\t  no existing lighting systems found")
+        BOSS.BOSS_logger.info("|\t|\t|\t  no existing indoor lighting systems found")
         return nil
       end
 
@@ -486,6 +488,23 @@ module BOSS
         return nil
       end
       return all_installed_powers.sum
+    end
+
+    # @return [Boolean] false for outside lighting and for lighting that serves only other buildings; logs why
+    def _lights_modeled_building?(lighting_system)
+      id = lighting_system.attributes['ID']
+      outside_lighting = lighting_system.elements["#{@ns}OutsideLighting"]&.text&.strip
+      if ['true', '1'].include?(outside_lighting)
+        BOSS.BOSS_logger.info("|\t|\t|\t  left out outside lighting: #{id}")
+        return false
+      end
+
+      if _get_plug_load_premises(lighting_system).nil?
+        BOSS.BOSS_logger.info("|\t|\t|\t  left out lighting that serves only premises outside the modeled building: #{id}")
+        return false
+      end
+
+      true
     end
 
     # Plug load density (W/ft2) above which a single PlugLoad is logged as a possible unit mistake
@@ -559,6 +578,7 @@ module BOSS
       return watts / covered_area
     end
 
+    # Also used for LightingSystems and AirInfiltrationSystems, whose LinkedPremises have the same form.
     # @return [Hash, nil] { ids: [:building] or the sorted premises IDs, link_areas: { id => floor area on the
     #   link } }, or nil when every premises the PlugLoad links is outside the modeled Building
     def _get_plug_load_premises(plug_load)
