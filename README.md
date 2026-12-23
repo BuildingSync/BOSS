@@ -22,10 +22,11 @@ BuildingSync OpenStudio Simulator (BOSS) takes in BuildingSync files, creates Op
     3.10.0+86d7e215a1
     ```
 
-3. Use Ruby 3.2.2 (see `.ruby-version`, the Ruby that OpenStudio 3.10 embeds) and Bundler 2.4.10. From local repo, bundle install
+3. Use Ruby 3.2.2 (see `.ruby-version`, the Ruby that OpenStudio 3.10 embeds) and Bundler 2.4.10. From local repo, bundle install. The gems must be in `.bundle/install`, where BOSS looks for them when it runs a simulation.
 
     ```bash
     gem install bundler -v 2.4.10
+    bundle config set --local path .bundle/install
     bundle install
     ```
 
