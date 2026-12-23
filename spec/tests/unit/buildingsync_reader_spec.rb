@@ -953,6 +953,29 @@ RSpec.describe 'BuildingSyncReader' do
       expect(reader.get_total_installed_power).to eq 5
     end
 
+    it 'leave out proposed windows' do
+      windows = <<~XML
+        <FenestrationSystems>
+          <FenestrationSystem ID="Window-new">
+            <FenestrationType><Window/></FenestrationType>
+            <FenestrationUFactor>0.3</FenestrationUFactor>
+            <SolarHeatGainCoefficient>0.4</SolarHeatGainCoefficient>
+            <VisibleTransmittance>0.6</VisibleTransmittance>
+          </FenestrationSystem>
+          <FenestrationSystem ID="Window-1">
+            <FenestrationType><Window/></FenestrationType>
+            <FenestrationUFactor>1.2</FenestrationUFactor>
+            <SolarHeatGainCoefficient>0.4</SolarHeatGainCoefficient>
+            <VisibleTransmittance>0.6</VisibleTransmittance>
+          </FenestrationSystem>
+        </FenestrationSystems>
+      XML
+
+      _name, u_factor = reader_with_measure(windows, proposed: ['Window-new'], existing: ['Window-1']).get_window_data
+
+      expect(u_factor).to eq '1.2'
+    end
+
     it 'not skip the step because a proposed system has no InstalledPower' do
       systems = <<~XML
         <LightingSystems>
@@ -1103,7 +1126,6 @@ RSpec.describe 'BuildingSyncReader' do
           <TightnessFitCondition>Average</TightnessFitCondition>
           <GlassType>Clear uncoated</GlassType>
           <FenestrationGlassLayers>Single pane</FenestrationGlassLayers>
-          <SolarHeatGainCoefficient>0.391000</SolarHeatGainCoefficient>
           <VisibleTransmittance>0.391000</VisibleTransmittance>
           <FenestrationUFactor>3.241000</FenestrationUFactor>
         </FenestrationSystem>
@@ -1175,6 +1197,108 @@ RSpec.describe 'BuildingSyncReader' do
       expect(fenestration_u_factor).to eq "3.241000"
       expect(solar_heat_gain_coefficient).to eq "0.391000"
       expect(visible_transmittance).to eq "0.391000"
+    end
+
+    it 'use a window with any frame, or with no frame, glass or layers given' do
+      vinyl_window = good_window.sub('Aluminum no thermal break', 'Vinyl')
+      doc = REXML::Document.new wrap_in_systems("<FenestrationSystems>#{vinyl_window}</FenestrationSystems>")
+      reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+      expect(reader.get_window_data).to eq ['Single - No LowE - Clear - Wood', '3.241000', '0.391000', '0.391000']
+
+      doc = REXML::Document.new wrap_in_systems(<<~XML)
+        <FenestrationSystems>
+          <FenestrationSystem ID="Window-1">
+            <FenestrationType><Window/></FenestrationType>
+            <FenestrationUFactor>0.5</FenestrationUFactor>
+            <SolarHeatGainCoefficient>0.4</SolarHeatGainCoefficient>
+            <VisibleTransmittance>0.6</VisibleTransmittance>
+          </FenestrationSystem>
+        </FenestrationSystems>
+      XML
+      reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+      expect(reader.get_window_data).to eq ['Double - No LowE - Clear - Aluminum', '0.5', '0.4', '0.6']
+    end
+
+    it 'use 1 / R-value when there is no U-factor' do
+      r_value_window = good_window.sub('<FenestrationUFactor>3.241000</FenestrationUFactor>', '<FenestrationRValue>2</FenestrationRValue>')
+      doc = REXML::Document.new wrap_in_systems("<FenestrationSystems>#{r_value_window}</FenestrationSystems>")
+
+      _name, u_factor = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).get_window_data
+
+      expect(u_factor).to eq '0.5'
+    end
+
+    it 'skip a window without a U-factor, SHGC or VT' do
+      ['FenestrationUFactor', 'SolarHeatGainCoefficient', 'VisibleTransmittance'].each do |name|
+        incomplete_window = good_window.sub(/<#{name}>.*<\/#{name}>/, '')
+        doc = REXML::Document.new wrap_in_systems("<FenestrationSystems>#{incomplete_window}</FenestrationSystems>")
+
+        expect(BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).get_window_data).to be_nil
+      end
+    end
+
+    it 'leave out a window that serves only another building' do
+      linked = '<LinkedPremises><Building><LinkedBuildingID IDref="Building-2"/></Building></LinkedPremises></FenestrationSystem>'
+      other_window = good_window.sub('</FenestrationSystem>', linked)
+      doc = REXML::Document.new(<<~XML)
+        <BuildingSync>
+          <Facilities>
+            <Facility>
+              <Sites>
+                <Site>
+                  <Buildings>
+                    <Building ID="Building-1"/>
+                    <Building ID="Building-2"/>
+                  </Buildings>
+                </Site>
+              </Sites>
+              <Systems>
+                <FenestrationSystems>#{other_window}</FenestrationSystems>
+              </Systems>
+            </Facility>
+          </Facilities>
+        </BuildingSync>
+      XML
+
+      expect(BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).get_window_data).to be_nil
+    end
+
+    it 'skip a window whose SHGC is a percentage' do
+      percent_window = good_window.sub('<SolarHeatGainCoefficient>0.391000', '<SolarHeatGainCoefficient>39.1')
+      doc = REXML::Document.new wrap_in_systems("<FenestrationSystems>#{percent_window}</FenestrationSystems>")
+
+      reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+
+      expect(reader.get_window_data).to be_nil
+    end
+
+    it 'give every kind of window a name that replace_baseline_windows accepts' do
+      accepted_names = [
+        'Single - No LowE - Clear - Aluminum',
+        'Single - No LowE - Clear - Wood',
+        'Single - No LowE - Tinted/Reflective - Aluminum',
+        'Single - No LowE - Tinted/Reflective - Wood',
+        'Double - LowE - Clear - Aluminum',
+        'Double - LowE - Clear - Thermally Broken Aluminum',
+        'Double - LowE - Tinted/Reflective - Aluminum',
+        'Double - LowE - Tinted/Reflective - Thermally Broken Aluminum',
+        'Double - No LowE - Clear - Aluminum',
+        'Double - No LowE - Tinted/Reflective - Aluminum',
+        'Triple - LowE - Clear - Thermally Broken Aluminum',
+        'Triple - LowE - Tinted/Reflective - Thermally Broken Aluminum'
+      ]
+      maps = BuildingSyncToOSSystemMaps
+      all_layers = maps.get_glass_layers_map.values + [nil]
+      all_glass = maps.get_glass_type_map.values + [nil]
+      all_frames = maps.get_frame_material_map.values + [nil]
+
+      all_layers.each do |layers|
+        all_glass.each do |glass|
+          all_frames.each do |frame|
+            expect(accepted_names).to include(maps.get_window_pane_type(layers, glass, frame))
+          end
+        end
+      end
     end
 
     it "return nil if there are no windows" do

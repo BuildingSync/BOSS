@@ -66,10 +66,10 @@ BOSS models the first Building in the first Site of the first Facility. The [REA
 
 - **7 Lighting** (`SetLightingLoadsByLPD`): Σ `InstalledPower` ÷ floor area, without outside lighting or other buildings' lighting. Skipped, keeping the template LPD, if no LightingSystem is left, one lacks `InstalledPower`, or the sum is 0.
 - **8 Plug loads** (`set_electric_equipment_loads_by_epd`): `WeightedAverageLoad` (already W/ft²), area-weighted by premises. Warns above 10 W/ft². Skipped, keeping the template EPD, if no PlugLoad is left, a value isn't numeric or a needed floor area is missing, or the result is 0 or above 50 W/ft² ([`L100_Audit-1.0.0.xml`](../spec/files/v2.7.0/L100_Audit-1.0.0.xml) has 123). Also deletes space-level equipment, including create_typical's elevators in buildings with 2+ floors.
-- **9 Windows** (`replace_baseline_windows`): the first Window whose types all map and that has U-factor, SHGC and VT. Skipped otherwise, as in most examples.
+- **9 Windows** (`replace_baseline_windows`): U-factor (or 1 ÷ R-value), SHGC and VT of the first Window that has them, applied to every window. The measure's window type is only a label, so BOSS sends the closest name it accepts. Skipped if no Window has all three, with a U-factor above 0, and SHGC and VT between 0 and 1. Window area stays the template's.
 - **10 Report** (`openstudio_results`). Simulate with `-r` or `boss run_osw`.
 
-Steps 7 and 8 leave out proposed systems, but keep ones a `Completed`, `MV` or `Verified` Measure names and ones modified in place. The HVAC decision's rule is broader ([check 3](#nine-checks-decide-the-path)).
+Steps 7 to 9 leave out proposed systems, but keep ones a `Completed`, `MV` or `Verified` Measure names and ones modified in place. The HVAC decision's rule is broader ([check 3](#nine-checks-decide-the-path)).
 
 An L100 OSW has 8 steps; an L200 OSW has 10, 11 with ventilation, or 12 with recovery (never both). A skipped step stays in the OSW with `__SKIP__ = true`. On both paths the HVAC is sized before steps 7 to 9, so sizing uses the template's lighting, plug loads and windows.
 

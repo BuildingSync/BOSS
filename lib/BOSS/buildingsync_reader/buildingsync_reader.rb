@@ -578,7 +578,7 @@ module BOSS
       return watts / covered_area
     end
 
-    # Also used for LightingSystems and AirInfiltrationSystems, whose LinkedPremises have the same form.
+    # Also used for LightingSystems, FenestrationSystems and AirInfiltrationSystems, whose LinkedPremises have the same form.
     # @return [Hash, nil] { ids: [:building] or the sorted premises IDs, link_areas: { id => floor area on the
     #   link } }, or nil when every premises the PlugLoad links is outside the modeled Building
     def _get_plug_load_premises(plug_load)
@@ -745,14 +745,16 @@ module BOSS
     )
   end
 
-    # first valid window that has all mappable fields
+    # first valid window that has a U-factor (or R-value), SHGC and VT
     def get_window_data
-      fenestration_systems = _get_systems("Fenestration", "#{@ns}FenestrationSystems/#{@ns}FenestrationSystem")
+      fenestration_systems = _get_baseline_systems('Systems/FenestrationSystems/FenestrationSystem', 'fenestration systems')
       return nil if fenestration_systems.nil? || fenestration_systems.empty?
 
       # get all windows
       BOSS.BOSS_logger.info("|\t|\t|\t- finding windows in fenestration systems...")
       windows = fenestration_systems.select {|fs| fs.elements["#{@ns}FenestrationType/#{@ns}Window"] }
+      # leave out windows that serve only other buildings
+      windows = windows.reject {|window| _get_plug_load_premises(window).nil? }
       if windows.empty?
         BOSS.BOSS_logger.info("|\t|\t|\t  #{windows.length} windows found")
         return nil
@@ -788,18 +790,16 @@ module BOSS
           "visible_transmittance: #{visible_transmittance}",
         ].join(', ')}")
 
-        # return if we can use this one
+        # return if we can use this one (EnergyPlus needs SHGC and VT between 0 and 1)
         if (
-          !os_fenestration_frame_material.nil? &&
-          !os_glass_type.nil? &&
-          !os_fenestration_glass_layers.nil? &&
-          !fenestration_u_factor.nil? &&
-          !solar_heat_gain_coefficient.nil? &&
-          !visible_transmittance.nil?
+          fenestration_u_factor.to_f > 0 &&
+          solar_heat_gain_coefficient.to_f > 0 && solar_heat_gain_coefficient.to_f < 1 &&
+          visible_transmittance.to_f > 0 && visible_transmittance.to_f < 1
         )
-          window_pane_type = [os_fenestration_glass_layers, os_glass_type, os_fenestration_frame_material].join(' - ')
+          window_pane_type = BuildingSyncToOSSystemMaps.get_window_pane_type(os_fenestration_glass_layers, os_glass_type, os_fenestration_frame_material)
           return window_pane_type, fenestration_u_factor, solar_heat_gain_coefficient, visible_transmittance
         end
+        BOSS.BOSS_logger.warn("|\t|\t|\t  #{window.attributes['ID']} not used: it needs a U-factor above 0, and SHGC and VT between 0 and 1")
       end
       # no valid windows
       BOSS.BOSS_logger.info("|\t|\t|\t  No valid windows found")
