@@ -170,6 +170,111 @@ RSpec.describe BOSS::HvacConfigurationMatcher do
     end
   end
 
+  describe 'shared plant references' do
+    let(:vav) { system_xml.call(**exact_cases['VAV with Hot Water Reheat'][1], plants: '') }
+    let(:owner) { "<HVACSystem ID='Owner'><Plants>#{hydronic_plants}</Plants></HVACSystem>" }
+    let(:consumer) { "<HVACSystem ID='Consumer'>#{vav}</HVACSystem>" }
+    let(:matcher) { described_class.new }
+
+    def shared_systems(body, extra: '', prefix: false)
+      xml = "<BuildingSync xmlns:b='urn:buildingsync'>#{extra}<HVACSystems>#{body}</HVACSystems></BuildingSync>"
+      xml = xml.gsub(%r{<(/?)([A-Za-z])}, '<\1b:\2') if prefix
+      described_class::Context.nodes(REXML::Document.new(xml).root, 'HVACSystems').first
+    end
+
+    def consumer_result(body, **options)
+      matcher.match(shared_systems(body, **options)).find { |r| r.hvac_system_id == 'Consumer' }
+    end
+
+    it 'resolves shared heat, reheat, chilled water and tower in either order, even with prefixes' do
+      [owner + consumer, consumer + owner].each do |body|
+        results = matcher.match(shared_systems(body, prefix: true))
+        expect(results.select(&:blocking?)).to contain_exactly(have_attributes(status: :match, measure: 'hvac_vav_hw_reheat',
+          plant_ids: { heating_plant: 'HP-1', cooling_plant: 'CP-1', condenser_plant: 'CN-TOWER' }))
+        expect(results.map(&:basis)).not_to include(:unused)
+      end
+      expect(consumer_result(consumer).status).to eq(:conflicting_input) # no registry from the previous call
+    end
+
+    it 'follows the chiller to a third system, leaving genuinely unused records on its owner' do
+      split = owner.sub('<CondenserPlants>', "</Plants></HVACSystem><HVACSystem ID='Tower'><Plants>#{air_condenser}<CondenserPlants>")
+      results = matcher.match(shared_systems(split + consumer))
+      expect(results.select(&:blocking?).map(&:status)).to eq([:match])
+      expect(results.select { |r| r.basis == :unused }).to contain_exactly(have_attributes(hvac_system_id: 'Tower', record_ids: ['CN-AIR']))
+    end
+
+    it 'counts remote use on an owner with its own unrelated delivery, but not when the consumer is excluded' do
+      ptac = system_xml.call(**exact_cases['Packaged Terminal Air Conditioner'][1])
+                       .gsub(/(HS|CS|D)-1/, '\1-local')
+      systems = shared_systems("<HVACSystem ID='Local'>#{ptac}</HVACSystem>#{consumer}")
+      expect(matcher.match(systems).map(&:status)).to eq([:match, :match])
+      local = matcher.match(systems, system_ids: ['Local']).select { |r| r.hvac_system_id == 'Local' }
+      expect(local.last).to have_attributes(basis: :unused, record_ids: %w[HP-1 CP-1 CN-TOWER])
+    end
+
+    it 'resolves an explicit remote DX condenser but never borrows a source or delivery' do
+      ptac = system_xml.call(**exact_cases['Packaged Terminal Air Conditioner'][1], plants: '')
+      body = consumer.sub(vav, ptac) + owner.sub(hydronic_plants, air_condenser)
+      expect(consumer_result(body)).to have_attributes(status: :match, plant_ids: { dx_condenser: 'CN-AIR' })
+      source = body[/<HeatingSources>.*?<\/HeatingSources>/]
+      moved = body.sub(source, '').sub("ID='Owner'>", "ID='Owner'><HeatingAndCoolingSystems>#{source}</HeatingAndCoolingSystems>")
+      expect(consumer_result(moved).messages.join).to include("'HS-1' does not resolve to a heating_source")
+      ventilation = '<OtherHVACSystems><OtherHVACSystem ID="OA"><OtherHVACType><MechanicalVentilation/></OtherHVACType>' \
+                    '<Integration>Integrated</Integration><LinkedDeliveryIDs><LinkedDeliveryID IDref="D-1"/></LinkedDeliveryIDs>' \
+                    '</OtherHVACSystem></OtherHVACSystems>'
+      linked = body.sub("ID='Owner'>", "ID='Owner'>#{ventilation}")
+      expect(matcher.match(shared_systems(linked)).flat_map(&:messages).join).to include("LinkedDeliveryID 'D-1' does not resolve")
+    end
+
+    it 'rejects duplicate IDs anywhere in the document, even when a local record would otherwise match' do
+      local = consumer.sub('<Plants></Plants>', "<Plants>#{hydronic_plants}</Plants>")
+      ["<Space ID='HP-1'/>", "<HeatingPlant ID='HP-1'/>", "<CondenserPlant ID='CN-TOWER'/>"].each do |extra|
+        result = consumer_result(local, extra:)
+        expect(result.status).to eq(:conflicting_input)
+        expect(result.messages.join).to include('ambiguous')
+      end
+      expect(consumer_result(local + owner).status).to eq(:conflicting_input)
+    end
+
+    it 'reports broken, blank, wrong-kind and repeated plant references as conflicts' do
+      %w[SourceHeatingPlantID ReheatPlantID CoolingPlantID CondenserPlantID].each do |name|
+        body = consumer + owner
+        tag = body[%r{<#{name} IDref="[^"]+"/>}]
+        ["<#{name}/>", "<#{name} IDref=' '/>", "<#{name} IDref='missing'/>", "<#{name} IDref='HS-1'/>", tag * 2].each do |bad|
+          result = consumer_result(body.sub(tag, bad))
+          expect(result.status).to eq(:conflicting_input), bad
+          expect(result.messages.join).to include(name)
+        end
+      end
+    end
+
+    it 'does not use different heating and reheat plants even if both are boilers' do
+      second = owner[/<HeatingPlant ID=.*?<\/HeatingPlant>/].sub('HP-1', 'HP-2')
+      body = consumer.sub('ReheatPlantID IDref="HP-1"', 'ReheatPlantID IDref="HP-2"') + owner.sub('</HeatingPlants>', "#{second}</HeatingPlants>")
+      expect(consumer_result(body)).to have_attributes(status: :conflicting_input, messages: [include('ReheatPlantID', 'HP-2', 'HP-1')])
+    end
+
+    it 'does not import excluded or proposed plants or count excluded consumers as users' do
+      systems = shared_systems(consumer + owner)
+      expect(matcher.match(systems, system_ids: ['Consumer']).first.status).to eq(:conflicting_input)
+      expect(matcher.match(systems, system_ids: ['Owner']).last).to have_attributes(status: :missing_input, blocking?: true)
+      %w[Owner HP-1 CP-1 CN-TOWER].each do |id|
+        extra = "<Measure><TypeOfMeasure><ModifiedSystem IDref='#{id}'/></TypeOfMeasure></Measure>"
+        expect(consumer_result(consumer + owner, extra:)).to have_attributes(status: :conflicting_input, messages: include(include('proposed')))
+      end
+    end
+
+    it 'permits different sections of the modeled building but not a foreign plant owner' do
+      extra = '<Facilities><Facility ID="F"><Sites><Site ID="S"><Buildings><Building ID="B"><Sections>' \
+              '<Section ID="A"/><Section ID="B2"/></Sections></Building><Building ID="Other"><Sections><Section ID="X"/>' \
+              '</Sections></Building></Buildings></Site></Sites></Facility></Facilities>'
+      link = ->(id) { "<LinkedPremises><Section><LinkedSectionID IDref='#{id}'/></Section></LinkedPremises>" }
+      body = consumer.sub(premises, link.call('A')) + owner.sub('<Plants>', "#{link.call('B2')}<Plants>")
+      expect(consumer_result(body, extra:).status).to eq(:match)
+      expect(consumer_result(body.sub(link.call('B2'), link.call('X')), extra:).status).to eq(:conflicting_input)
+    end
+  end
+
   describe 'non-match results' do
     {
       'mapping gap for fan-powered VAV with electric reheat' => [
@@ -283,8 +388,8 @@ RSpec.describe BOSS::HvacConfigurationMatcher do
       results = described_class.new.match(REXML::Document.new(xml).root.elements.to_a.first)
       expect(results.first).to have_attributes(hvac_system_id: 'H-P', status: :missing_input, record_ids: ['HP-1'])
       expect(results.first.messages).to eq(['HVACSystem has HeatingSource, CoolingSource or plant records (HP-1) but no Delivery or ' \
-                                            'OtherHVACSystem records in this HVACSystem; they are referenced from H-D, but BOSS ' \
-                                            'resolves IDs only inside one HVACSystem, so put them in the HVACSystem that uses them.'])
+                                            'OtherHVACSystem records in this HVACSystem; referenced from H-D, but no retained delivery ' \
+                                            'reaches them. Only plants can be shared; sources and deliveries must be local.'])
     end
 
     it 'reports duplicate IDs as conflicting input' do
@@ -900,8 +1005,8 @@ RSpec.describe BOSS::HvacConfigurationMatcher do
       xml = "<BuildingSync><HVACSystems><HVACSystem ID=\"HVAC-1\">#{body}</HVACSystem>#{sibling}</HVACSystems></BuildingSync>"
       results = described_class.new.match(REXML::Document.new(xml).root.elements.to_a.first)
       expect(unused.call(results).map(&:messages))
-        .to eq([['Not modeled: HP-1, CP-1, CN-TOWER are not referenced by any Delivery in HVAC-1 (referenced from HVAC-2; BOSS ' \
-                 'resolves IDs only inside one HVACSystem).']])
+        .to eq([['Not modeled: HP-1, CP-1, CN-TOWER are not referenced by any Delivery in HVAC-1 (referenced from HVAC-2, ' \
+           'but not reached by a retained delivery).']])
     end
 
     it 'lists the sources of an HVACSystem that has OtherHVACSystems but no Deliveries' do

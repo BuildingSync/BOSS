@@ -69,6 +69,15 @@ RSpec.describe BOSS::HvacStepBuilder do
     expect(binding.step[:arguments][:topology_arguments_json]).to eq('{"supplemental_heating_fuel":"NaturalGas"}')
   end
 
+  it 'forwards the PVAV boiler identity only to create, without changing the matcher arguments' do
+    result = match_result([{ type: 'Building', id: 'B-1' }], measure: 'hvac_packaged_rooftop_vav_hw_reheat')
+    result.plant_ids = { heating_plant: 'HP-1', dx_condenser: 'CN-1' }
+    result.measure_arguments = {}.freeze
+    args = ->(op) { step_builder.build(result, operation: op, standards_template: '90.1-2019').step[:arguments] }
+    expect(JSON.parse(args.call('create')[:topology_arguments_json])).to eq('heating_plant_id' => 'HP-1')
+    expect(args.call('replace')).not_to have_key(:topology_arguments_json)
+  end
+
   it 'returns missing input when no premises are linked' do
     binding = step_builder.build(match_result([]), operation: 'create', standards_template: '90.1-2019')
     expect(binding.status).to eq(:missing_input)

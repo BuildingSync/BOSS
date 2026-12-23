@@ -30,8 +30,7 @@ module BOSS
   # Result (_unused_note).
   # Model zone resolution, call grouping, and quantity-vs-zone-count
   # guards need the model crosswalk and are left to later steps; results carry the
-  # LinkedPremises references, and a group_key that no caller uses yet (the planner groups by
-  # measure and measure_arguments).
+  # LinkedPremises references, plant identities and a grouping key for shared air systems.
   class HvacConfigurationMatcher
     STATUSES = [:match, :mapping_gap, :not_mappable, :missing_input, :conflicting_input, :no_hvac, :integrated].freeze
 
@@ -53,6 +52,10 @@ module BOSS
       cooling_plant: 'Plants/CoolingPlants/CoolingPlant',
       condenser_plant: 'Plants/CondenserPlants/CondenserPlant'
     }.freeze
+    PLANT_KINDS = [:heating_plant, :cooling_plant, :condenser_plant].freeze
+    PROPOSED_REFS_XPATH = "//*[local-name()='Measure']/*[local-name()='TypeOfMeasure']//" \
+                "*[local-name()='AlternativeSystemReplacement' or local-name()='ModifiedSystem' or " \
+                "local-name()='AlternativeSystemAdded']"
 
     # A HeatingSource or CoolingSource whose type is only NoHeating or NoCooling records no equipment.
     def self.placeholder_source?(record)
@@ -67,10 +70,50 @@ module BOSS
     # air_loop is nil, or the outdoor-air air loop a match builds: { layout: :per_zone | :shared,
     # delivery_ids: [...] }. delivery_ids are the deliveries whose outdoor air that loop carries;
     # recovery must link exactly those. Only a match may carry it.
+    # plant_ids separates the physical water loops from a self-contained DX condenser.
     Result = Struct.new(:status, :configuration, :measure, :hvac_system_id, :record_ids, :premises,
-                        :group_key, :messages, :measure_arguments, :blocking, :basis, :air_loop, keyword_init: true) do
+                        :group_key, :messages, :measure_arguments, :blocking, :basis, :air_loop, :plant_ids, keyword_init: true) do
       def blocking? = blocking != false
     end
+
+    # A plant can be owned by a sibling HVACSystem. Uniqueness is document-wide, even for
+    # local hits; availability is narrower, limited to records in this HVACSystems collection.
+    class PlantRegistry
+      def initialize(systems, indexes, system_ids, &scope_check)
+        root = systems.document || systems
+        @counts = Hash.new(0)
+        root.each_recursive { |el| @counts[el.attributes['ID']] += 1 if el.attributes['ID'] }
+        @proposed = REXML::XPath.match(root, "#{PROPOSED_REFS_XPATH}/@IDref").map(&:value)
+        @system_ids = system_ids
+        @scope_check = scope_check
+        @plants = {}
+        indexes.each do |sys, (index, _)|
+          PLANT_KINDS.each do |kind|
+            index[kind].each { |id, plant| @plants[id] = [kind, sys, plant] }
+          end
+        end
+      end
+
+      def retained?(sys)
+        id = sys.attributes['ID']
+        (@system_ids.nil? || @system_ids.include?(id)) && !@proposed.include?(id)
+      end
+
+      # Return the original element (never a copy in the consumer's local index) or a reason.
+      def resolve(sys, delivery, kind, id)
+        return [nil, 'ambiguous: duplicate ID in the document'] if @counts[id] > 1
+
+        actual, owner, plant = @plants[id]
+        return [nil, nil] unless actual == kind
+        return [plant, nil] if owner.equal?(sys)
+        return [nil, "owner HVACSystem #{owner.attributes['ID']} is excluded or proposed"] unless retained?(owner)
+        return [nil, 'plant is proposed by a measure'] if @proposed.include?(id)
+
+        problem = @scope_check.call(owner, plant, sys, delivery)
+        problem ? [nil, problem] : [plant, nil]
+      end
+    end
+    private_constant :PlantRegistry
 
     # Element accessors and predicates for one Delivery. Paths are '/'-separated local names,
     # so namespace prefixes do not matter.
@@ -84,7 +127,18 @@ module BOSS
         @conflicts = []
         @hs = resolve_one(delivery, 'HeatingSourceID', :heating_source)
         @cs = resolve_one(delivery, 'CoolingSourceID', :cooling_source)
+        # Validate explicit references even when a predicate short-circuits or a ventilation
+        # record consumes this delivery. Omitted optional references remain absent.
+        @plants = { heating_plant: hp, cooling_plant: cp, condenser_plant: cn_chiller, dx_condenser: cn_dx }.compact
+        @reheat = resolve_one(a, 'ReheatPlantID', :heating_plant)
+        if @reheat && hp && !@reheat.equal?(hp)
+          @conflicts << "ReheatPlantID '#{@reheat.attributes['ID']}' differs from SourceHeatingPlantID '#{hp.attributes['ID']}'"
+        end
       end
+
+      def plant_ids = @plants.transform_values { |plant| plant.attributes['ID'] }
+      def reached = [hs, cs, *@plants.values, @reheat].compact
+      def reheat_matches? = !hp.nil? && @reheat.equal?(hp)
 
       def self.nodes(el, path)
         return [] if el.nil?
@@ -137,8 +191,17 @@ module BOSS
           @conflicts << "#{el.attributes['ID'] || el.name}/#{path} has #{ids.length} references; expected one"
           return nil
         end
-        record = @index.dig(kind, ids.first)
-        @conflicts << "#{el.attributes['ID'] || el.name}/#{path} '#{ids.first}' does not resolve to a #{kind}" if record.nil?
+        id = ids.first
+        if id.to_s.strip.empty?
+          reason = 'missing or blank IDref'
+        elsif PLANT_KINDS.include?(kind)
+          record, reason = @index.fetch(:registry).resolve(sys, d, kind, id)
+        else
+          record = @index.dig(kind, id)
+        end
+        if record.nil?
+          @conflicts << "#{el.attributes['ID'] || el.name}/#{path} '#{id}' does not resolve to a #{kind}#{" (#{reason})" if reason}"
+        end
         record
       end
 
@@ -440,7 +503,7 @@ module BOSS
         status: :match, group: :cooling_source, air_loop: :shared,
         required: lambda { |x|
           x.multizone_vav('VAV terminal box not fan powered with reheat', 'Heating plant') && x.gas_hot_water_plant &&
-            x.ref_ids(x.a, 'ReheatPlantID') == [x.hp.attributes['ID']] &&
+            x.reheat_matches? &&
             x.eq(x.dx, 'DXSystemType', 'Packaged/unitary direct expansion/RTU') && x.packaged_air_cooled_dx
         },
         absent: ->(x) { x.fan_based_distribution(x.a) ? ['A/FanBased/FanBasedDistributionType'] : [] },
@@ -469,7 +532,7 @@ module BOSS
         air_loop: :shared,
         required: lambda { |x|
           x.multizone_vav('VAV terminal box not fan powered with reheat', 'Heating plant') && x.gas_hot_water_plant &&
-            x.ref_ids(x.a, 'ReheatPlantID') == [x.hp.attributes['ID']] && x.tower_chiller_plant
+            x.reheat_matches? && x.tower_chiller_plant
         },
         absent: ->(x) { x.fan_based_distribution(x.a) ? ['A/FanBased/FanBasedDistributionType'] : [] },
         guards: lambda { |x|
@@ -777,27 +840,68 @@ module BOSS
     # @param hvac_systems [REXML::Element] an HVACSystems element (or any parent of HVACSystem elements)
     # @param building [PremisesScope::ModeledBuilding, REXML::Element, nil] the building BOSS models, for
     #   premises scope; defaults to the first Facility / Site / Building of hvac_systems' document; nil means none
-    # @param system_ids [Array<String, nil>, nil] the HVACSystem IDs the caller plans; only their deliveries
-    #   take part in cross-HVACSystem pairing hints (_cross_system_hints). nil means every HVACSystem.
+    # @param system_ids [Array<String, nil>, nil] the HVACSystem IDs the caller plans; only retained
+    #   systems participate in shared plant usage and pairing hints. nil means every HVACSystem.
     #   Every HVACSystem still gets its Results.
     # @return [Array<Result>]
     def match(hvac_systems, building: PremisesScope.modeled_building(hvac_systems), system_ids: nil)
       @building = PremisesScope::ModeledBuilding.coerce(building)
+      systems = Context.nodes(hvac_systems, 'HVACSystem')
+      return [] if systems.empty?
+
+      indexes = {}.compare_by_identity
+      systems.each { |sys| indexes[sys] = _index(sys) }
+      registry = PlantRegistry.new(hvac_systems, indexes, system_ids, &method(:_plant_scope_problem))
+      # Resolve from equipment roots before emitting any owner's unused notes. An unattached
+      # source or an arbitrary IDref in the XML cannot establish usage of a remote plant.
+      @reached = {}.compare_by_identity
+      indexes.each do |sys, (index, duplicates)|
+        index[:registry] = registry
+        index[:contexts] = {}.compare_by_identity
+        next unless duplicates.empty? && registry.retained?(sys)
+
+        (index[:delivery].values + index[:other].values).each do |root|
+          _context(sys, root, index).reached.each { |record| @reached[record] = true }
+        end
+      end
       unpaired = []
-      results = Context.nodes(hvac_systems, 'HVACSystem').flat_map { |sys| _select_system(sys, unpaired) }
+      results = systems.flat_map { |sys| _select_system(sys, *indexes.fetch(sys), unpaired) }
       _cross_system_hints(system_ids.nil? ? unpaired : unpaired.select { |u| system_ids.include?(u[:sys_id]) })
       results
     end
 
     private
 
+    def _context(sys, record, index)
+      index[:contexts][record] ||= Context.new(sys, record, index)
+    end
+
+    # Shared plants can serve different Sections of the same modeled building. Do not require
+    # equal delivery scopes or reinterpret a link to another building as a local plant.
+    def _plant_scope_problem(owner, plant, sys, delivery)
+      return unless @building
+
+      facility = REXML::XPath.first(owner, "ancestor::*[local-name()='Facility'][1]")
+      return 'owner is in a different Facility' if facility && facility.attributes['ID'] != @building.facility_id
+
+      [[owner, plant], [sys, delivery]].each do |system, record|
+        links = (_linked_premises(system) + _linked_premises(record)).uniq
+        problem = PremisesScope.identity_problems("HVACSystem #{system.attributes['ID']}", links, system.document, building: @building).first
+        return problem if problem
+      end
+      nil
+    end
+
     # @param unpaired [Array<Hash>] collects the pairing candidates left over on one side, with their
     #   Results, for _cross_system_hints
-    def _select_system(sys, unpaired = [])
-      index, duplicates = _index(sys)
+    def _select_system(sys, index, duplicates, unpaired)
       sys_id = sys.attributes['ID']
       deliveries = Context.nodes(sys, 'HeatingAndCoolingSystems/Deliveries/Delivery')
       others = Context.nodes(sys, 'OtherHVACSystems/OtherHVACSystem')
+
+      unless duplicates.empty?
+        return [_result(:conflicting_input, sys_id, [sys_id], [], nil, ["Duplicate IDs: #{duplicates.join(', ')}"])]
+      end
 
       if deliveries.empty? && others.empty?
         principal = Context.texts(sys, 'PrimaryHVACSystemType') + Context.texts(sys, 'PrincipalHVACSystemType')
@@ -806,14 +910,22 @@ module BOSS
         # NoHeating and NoCooling placeholders record no equipment, so they leave the system family-level.
         detailed = SOURCE_AND_PLANT_PATHS.values.flat_map { |path| Context.nodes(sys, path) }.reject { |el| self.class.placeholder_source?(el) }
         unless detailed.empty?
+          used = detailed.select { |record| @reached.key?(record) }
+          unless used.empty?
+            used_ids = used.map { |record| record.attributes['ID'] }
+            note = _result(:integrated, sys_id, used_ids, [], nil,
+                           ["Shared plant records #{used_ids.join(', ')} are supplied to other HVACSystems."],
+                           configuration: 'Shared plant', blocking: false, basis: :doc)
+            return [note, _unused_note(sys, index)].compact
+          end
           ids = detailed.filter_map { |el| el.attributes['ID'] }
           listed = [ids.join(', '), ("family-level: #{principal.join(', ')}" unless principal.empty?)].compact.reject(&:empty?)
           referrers = _referrers(sys, ids)
           advice = if referrers.empty?
                      'add one that references them to select a topology.'
                    else
-                     "they are referenced from #{referrers.join(', ')}, but BOSS resolves IDs only inside one HVACSystem, " \
-                       'so put them in the HVACSystem that uses them.'
+                     "referenced from #{referrers.join(', ')}, but no retained delivery reaches them. " \
+                       'Only plants can be shared; sources and deliveries must be local.'
                    end
           return [_result(:missing_input, sys_id, ids, [], nil,
                           ["HVACSystem has HeatingSource, CoolingSource or plant records#{" (#{listed.join('; ')})" unless listed.empty?} " \
@@ -826,10 +938,6 @@ module BOSS
                     "Only family-level data (#{principal.join(', ')}); detailed records are required to select a topology."
                   end
         return [_result(:missing_input, sys_id, [sys_id], [], nil, [message])]
-      end
-
-      unless duplicates.empty?
-        return [_result(:conflicting_input, sys_id, [sys_id], [], nil, ["Duplicate IDs: #{duplicates.join(', ')}"])]
       end
 
       # Recovery records that own their deliveries stay out of ventilation_links, so a DOAS or
@@ -879,7 +987,7 @@ module BOSS
         (pair.group_key.drop(1) - pair.air_loop[:delivery_ids]).each { |id| by_id[id] = pair.air_loop[:delivery_ids] }
       end
       pairs + results + fold_notes + others.map { |other| _select_other(sys, other, index, ventilation_links, folded, loop_ptacs) } +
-        [_unused_note(sys, deliveries, others, index)].compact
+        [_unused_note(sys, index)].compact
     end
 
     # The HeatingSource, CoolingSource and plant records that no Delivery reaches, directly or through
@@ -887,29 +995,21 @@ module BOSS
     # one non-blocking :unused note listing them, or nil. _select_system reports an HVACSystem with
     # neither Deliveries nor OtherHVACSystems itself. A source that is only NoHeating or NoCooling
     # records no equipment, so it is not listed.
-    def _unused_note(sys, deliveries, others, index)
+    def _unused_note(sys, index)
       records = SOURCE_AND_PLANT_PATHS.keys.flat_map { |kind| index[kind].to_a }.to_h
-      refs = ->(el) { REXML::XPath.match(el, './/@IDref').map(&:value) }
-      reached = (deliveries + others).flat_map(&refs).uniq & records.keys
-      frontier = reached
-      until frontier.empty?
-        frontier = (frontier.flat_map { |id| refs.call(records[id]) }.uniq & records.keys) - reached
-        reached += frontier
-      end
-      unused = (records.keys - reached).reject { |id| self.class.placeholder_source?(records[id]) }
+      unused = records.reject { |_, record| @reached.key?(record) || self.class.placeholder_source?(record) }.keys
       return nil if unused.empty?
 
       sys_id = sys.attributes['ID']
       verb = unused.length == 1 ? 'is' : 'are'
       referrers = _referrers(sys, unused)
-      elsewhere = referrers.empty? ? '' : " (referenced from #{referrers.join(', ')}; BOSS resolves IDs only inside one HVACSystem)"
+      elsewhere = referrers.empty? ? '' : " (referenced from #{referrers.join(', ')}, but not reached by a retained delivery)"
       _result(:missing_input, sys_id, unused, [], nil,
               ["Not modeled: #{unused.join(', ')} #{verb} not referenced by any Delivery in #{sys_id || 'the HVACSystem'}#{elsewhere}."],
               configuration: UNUSED_CONFIGURATION, blocking: false, basis: :unused)
     end
 
-    # The other HVACSystems (sys's siblings) whose records reference any of ids. IDs resolve only
-    # inside one HVACSystem, so such a reference is a broken link there and leaves the records unused here.
+    # Raw mentions help explain unused records, but do not establish a valid equipment path.
     def _referrers(sys, ids)
       return [] if ids.empty? || sys.parent.nil?
 
@@ -974,7 +1074,7 @@ module BOSS
     #   results, the delivery IDs they cover, pairing hints by delivery ID, and the one-side leftovers
     #   ({ kind:, key: } by delivery ID)
     def _heating_with_terminal_cooling(sys, deliveries, index, consumed = [])
-      contexts = deliveries.map { |d| Context.new(sys, d, index) }
+      contexts = deliveries.map { |d| _context(sys, d, index) }
       key = contexts.to_h { |x| [x, _scope_key(_premises(x.d, sys), sys)] }.to_proc
       halves = contexts.to_h { |x| [x, _terminal_cooling_half(x)] }
       # A candidate with its own conflicts is left to _select_delivery, which reports them; one with
@@ -1010,7 +1110,7 @@ module BOSS
       end
       left = left_heating.map { |x, variant| [x, :heating, variant] } + left_cooling.map { |x| [x, :cooling, nil] }
       consumed = consumed.filter_map do |delivery, records|
-        x = Context.new(sys, delivery, index)
+        x = _context(sys, delivery, index)
         half = _terminal_cooling_half(x)
         [x, half.first, _scope_key(_premises(delivery, sys), sys), records] if half
       end
@@ -1023,8 +1123,6 @@ module BOSS
     # [:heating, variant] or [:cooling, nil] when a delivery passes a pairing half's :required check,
     # else nil. Plant references resolve first, so a broken one is among the conflicts.
     def _terminal_cooling_half(context)
-      context.hp
-      context.cp
       variant = _separate_heating_variant(context)
       return [:heating, variant] if variant
 
@@ -1141,7 +1239,7 @@ module BOSS
 
     # A heating-only delivery in one HVACSystem and a cooling-only PTAC delivery in another, on the
     # same premises, were each left unpaired: say so on their blocking Results, in place of the
-    # one-side hint. Pairing across HVACSystems stays unsupported (IDs resolve only inside one).
+    # one-side hint. Pairing across HVACSystems stays unsupported even for a shared plant.
     def _cross_system_hints(unpaired)
       unpaired.group_by { |u| u[:key] }.each_value do |list|
         heating, cooling = list.partition { |u| u[:kind] == :heating }
@@ -1149,7 +1247,7 @@ module BOSS
 
         names = ->(us) { us.map { |u| "#{u[:id]} (HVACSystem #{u[:sys_id]})" }.join(', ') }
         text = "#{PAIRING}: heating-only #{names.call(heating)} and cooling-only PTAC #{names.call(cooling)} serve the same premises, " \
-               'but BOSS pairs deliveries only within one HVACSystem (IDs resolve only inside their own HVACSystem). ' \
+                    'but BOSS pairs deliveries only within one HVACSystem (sources and deliveries must be local). ' \
                'Put the paired deliveries and their sources in one HVACSystem.'
         list.each do |u|
           result = u[:result]
@@ -1286,15 +1384,11 @@ module BOSS
       halves = heaters.map { |x| [x, TERMINAL_COOLING_HALVES[variant], 'heating'] } +
                cooling.map { |x| [x, TERMINAL_COOLING_HALVES[:cooling], 'cooling'] }
 
-      # The single-delivery checks, in _select_delivery's order: reject rows, conflicts from plants
-      # they resolve lazily, then absent and guards.
+      # The pairing candidates have already passed source and plant resolution.
       rejects = halves.filter_map do |x, half, role|
         rows = _reject_rows(x, half[:supersedes])
         [x, role, rows] unless rows.empty?
       end
-      lazy = halves.flat_map { |x, _, _| x.conflicts }.uniq
-      return fail_with.call(:conflicting_input, lazy) unless lazy.empty?
-
       unless rejects.empty?
         messages = rejects.map do |x, role, rows|
           id = x.d.attributes['ID']
@@ -1338,7 +1432,8 @@ module BOSS
       layout = TERMINAL_COOLING_HALVES[variant][:air_loop]
       air_loop = layout && { layout:, delivery_ids: heaters.map { |x| x.d.attributes['ID'] } }
       _result(:match, sys_id, ids, premises, [:delivery_pair, *delivery_ids], messages,
-              configuration:, measure: TERMINAL_COOLING_MEASURE, measure_arguments: arguments, basis: absent && :policy, air_loop:)
+              configuration:, measure: TERMINAL_COOLING_MEASURE, measure_arguments: arguments, basis: absent && :policy, air_loop:,
+              plant_ids: heaters.first.plant_ids)
     end
 
     # The pair match's INFO text: what the measure builds, and the recorded source quantities it does
@@ -1458,7 +1553,7 @@ module BOSS
     end
 
     def _recovery?(sys, other, index)
-      x = Context.new(sys, other, index)
+      x = _context(sys, other, index)
       !(Context.texts(x.mv(other), 'VentilationType') & RECOVERY_TYPES).empty?
     end
 
@@ -1518,7 +1613,10 @@ module BOSS
       ptac_links = _recovery_ptac_link_messages(linked_ids, loop_ptacs)
       return fail_with.call(:conflicting_input, ptac_links) unless ptac_links.empty?
 
-      contexts = linked_ids.map { |id| Context.new(sys, index[:delivery][id], index) }
+      contexts = linked_ids.map { |id| _context(sys, index[:delivery][id], index) }
+      conflicts = contexts.flat_map(&:conflicts).uniq
+      return fail_with.call(:conflicting_input, conflicts) unless conflicts.empty?
+
       non_central = contexts.reject { |x| x.exists(x.d, 'DeliveryType/CentralAirDistribution') }.map { |x| x.d.attributes['ID'] }
       messages = []
       if integration.empty?
@@ -1555,7 +1653,7 @@ module BOSS
       # and VentilationZoneControl block only on stand-alone DOAS and Ventilation Only.
       # Here they are unmapped properties named in the note. MakeupAirSourceID is the one recovery
       # exception: it names another system as the air source.
-      x_probe = Context.new(sys, other, index)
+      x_probe = _context(sys, other, index)
       mv = x_probe.mv(other)
       failures = []
       if x_probe.exists(mv, 'MakeupAirSourceID')
@@ -1611,7 +1709,7 @@ module BOSS
         delivery = index[:delivery][id]
         next false if delivery.nil?
 
-        x = Context.new(sys, delivery, index)
+        x = _context(sys, delivery, index)
         x.exists(x.h, 'NoHeating') && x.exists(x.c, 'NoCooling')
       end
     end
@@ -1641,7 +1739,7 @@ module BOSS
       ids = Context.nodes(other, 'LinkedDeliveryIDs/LinkedDeliveryID').map { |l| l.attributes['IDref'] }
       !ids.empty? && ids.all? do |id|
         delivery = index[:delivery][id]
-        !delivery.nil? && _explicit_no_hvac?(Context.new(sys, delivery, index))
+        !delivery.nil? && _explicit_no_hvac?(_context(sys, delivery, index))
       end
     end
 
@@ -1662,7 +1760,7 @@ module BOSS
     end
 
     def _select_delivery(sys, delivery, index)
-      x = Context.new(sys, delivery, index)
+      x = _context(sys, delivery, index)
       ids = [delivery, x.hs, x.cs].compact.map { |el| el.attributes['ID'] }
       premises = _premises(delivery, sys)
 
@@ -1670,15 +1768,11 @@ module BOSS
       missing << 'Delivery/HeatingSourceID' if x.ref_ids(delivery, 'HeatingSourceID').empty?
       missing << 'Delivery/CoolingSourceID' if x.ref_ids(delivery, 'CoolingSourceID').empty?
       missing << 'LinkedPremises on Delivery or HVACSystem' if premises.empty?
-      # Plant references resolve lazily; resolve them now so a broken one is named, not hidden by "Missing ...".
-      x.hp
-      x.cp
       return _result(:conflicting_input, sys.attributes['ID'], ids, premises, nil, x.conflicts) unless x.conflicts.empty?
       return _result(:missing_input, sys.attributes['ID'], ids, premises, nil, missing.map { |m| "Missing #{m}" }) unless missing.empty?
 
       hits = DELIVERY_RULES.select { |rule| rule[:required].call(x) }
       not_mappable = _reject_rows(x)
-      return _result(:conflicting_input, sys.attributes['ID'], ids, premises, nil, x.conflicts) unless x.conflicts.empty?
 
       if hits.length + not_mappable.length > 1
         names = hits.map { |r| r[:configuration] } + not_mappable
@@ -1712,7 +1806,7 @@ module BOSS
       return _result(status, sys.attributes['ID'], ids, premises, group_key, [message], configuration: label || rule[:configuration]) if status
 
       _result(:match, sys.attributes['ID'], ids, premises, group_key, [],
-              configuration: rule[:configuration], measure: rule[:measure],
+              configuration: rule[:configuration], measure: rule[:measure], plant_ids: x.plant_ids,
               measure_arguments: rule[:arguments] ? rule[:arguments].call(x) : {},
               air_loop: rule[:air_loop] && { layout: rule[:air_loop], delivery_ids: [delivery.attributes['ID']] })
     end
@@ -1775,7 +1869,7 @@ module BOSS
                        configuration: unsupported.join(', '))
       end
 
-      x_probe = Context.new(sys, other, index)
+      x_probe = _context(sys, other, index)
       mv = x_probe.mv(other)
       ventilation_types = Context.texts(mv, 'VentilationType')
       if ventilation_types.length > 1
@@ -1827,7 +1921,7 @@ module BOSS
                   shared.map { |id| "Delivery '#{id}' is linked by more than one OtherHVACSystem" }
       return _result(:conflicting_input, sys_id, ids, premises, nil, conflicts) unless conflicts.empty?
 
-      contexts = linked_ids.map { |id| Context.new(sys, index[:delivery][id], index) }
+      contexts = linked_ids.map { |id| _context(sys, index[:delivery][id], index) }
       linked_conflicts = contexts.flat_map(&:conflicts)
       return _result(:conflicting_input, sys_id, ids, premises, nil, linked_conflicts) unless linked_conflicts.empty?
 
@@ -1915,7 +2009,7 @@ module BOSS
                   shared.map { |id| "Delivery '#{id}' is linked by more than one OtherHVACSystem" }
       return _result(:conflicting_input, sys_id, ids, premises, nil, conflicts) unless conflicts.empty?
 
-      contexts = linked_ids.map { |id| Context.new(sys, index[:delivery][id], index) }
+      contexts = linked_ids.map { |id| _context(sys, index[:delivery][id], index) }
       linked_conflicts = contexts.flat_map(&:conflicts)
       return _result(:conflicting_input, sys_id, ids, premises, nil, linked_conflicts) unless linked_conflicts.empty?
 
@@ -2012,10 +2106,10 @@ module BOSS
     end
 
     def _result(status, sys_id, ids, premises, group_key, messages, configuration: nil, measure: nil, measure_arguments: {},
-                blocking: nil, basis: nil, air_loop: nil)
+                blocking: nil, basis: nil, air_loop: nil, plant_ids: {})
       _check_result(status, measure, messages, blocking, basis, air_loop)
       Result.new(status:, configuration:, measure:, hvac_system_id: sys_id, record_ids: ids.compact.uniq,
-                 premises:, group_key:, messages:, measure_arguments:, blocking:, basis:, air_loop:)
+                 premises:, group_key:, messages:, measure_arguments:, blocking:, basis:, air_loop:, plant_ids:)
     end
 
     # Catches matcher branches that would build nothing, or wave a record through silently.

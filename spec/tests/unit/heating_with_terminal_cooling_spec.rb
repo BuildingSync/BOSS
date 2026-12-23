@@ -1558,7 +1558,7 @@ RSpec.describe 'Heating with terminal cooling: pairing failure reasons' do
     results = match_systems(facility(system('H-1', [electric('HS-E')], [baseboard('D-B', 'HS-E')]),
                                      system('H-2', [ptac_source('CS-P')], [ptac('D-P', 'CS-P')])))
     cross = "#{pairing}: heating-only D-B (HVACSystem H-1) and cooling-only PTAC D-P (HVACSystem H-2) serve the same premises, but BOSS " \
-            'pairs deliveries only within one HVACSystem (IDs resolve only inside their own HVACSystem). Put the paired deliveries and ' \
+            'pairs deliveries only within one HVACSystem (sources and deliveries must be local). Put the paired deliveries and ' \
             'their sources in one HVACSystem.'
     expect(results.map { |r| [r.hvac_system_id, r.configuration, r.messages] })
       .to eq [['H-1', 'Baseboard / radiator', [baseboard_row, cross]], ['H-2', 'Cooling-only PTAC', [ptac_row, cross]]]

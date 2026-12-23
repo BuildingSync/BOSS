@@ -7,6 +7,7 @@
 # *******************************************************************************
 
 require 'json'
+require 'BOSS/constants'
 require 'BOSS/hvac_configuration_matcher'
 
 module BOSS
@@ -29,6 +30,7 @@ module BOSS
   # (PremisesScope.identity_problems); build checks their type only.
   class HvacStepBuilder
     BINDING_MEASURE = 'apply_hvac_topology_to_zone_scope'
+    PACKAGED_VAV = 'hvac_packaged_rooftop_vav_hw_reheat'
     WHOLE_BUILDING_PREMISES = ['Building', 'Site', 'Facility'].freeze
     # Templates the split HVAC measures support. BaselineHvacPlanner#plan checks the template against
     # this list before step 1 and falls back when it is not here; build raises for any other.
@@ -84,6 +86,10 @@ module BOSS
       scope = zone_names ? { zone_scope: 'explicit_zone_names', zone_names_json: JSON.generate(zone_names.uniq) } : { zone_scope: 'all_model_zones' }
       arguments = { topology_measure: result.measure, operation: operation, **scope, standards_template: standards_template }
       extra = result.measure_arguments || {}
+      # The packaged VAV measure uses this ID to put air systems that share a boiler on one hot water loop
+      if operation == 'create' && result.measure == PACKAGED_VAV && result.plant_ids&.key?(:heating_plant)
+        extra = extra.merge('heating_plant_id' => result.plant_ids.fetch(:heating_plant))
+      end
       arguments[:topology_arguments_json] = JSON.generate(extra) if !extra.empty?
       { measure_dir_name: BINDING_MEASURE, arguments: arguments }
     end

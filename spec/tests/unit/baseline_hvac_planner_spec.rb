@@ -88,6 +88,80 @@ RSpec.describe BOSS::BaselineHvacPlanner do
     described_class.new(matcher:).plan(systems, template, operation:, **options)
   end
 
+  describe 'physical identity before merging' do
+    include ModeledBuildingPlanBuilder
+
+    # Two disjoint, jointly whole-building scopes. Give the second system its own sources
+    # and deliveries; either share the first system's plants or clone them with new IDs.
+    def split_systems(name, share: true)
+      doc = load_fixture("l200_#{name}.xml")
+      find(doc, '//Sections').add_element(element('<Section ID="Section-next"><SectionType>Space function</SectionType></Section>'))
+      xml = find(doc, '//HVACSystem').to_s.gsub(/\b(HVACSystem|HeatingSource|CoolingSource|Delivery)-([\w-]+)/, '\1-next-\2')
+      xml = xml.gsub(/\b(HeatingPlant|CoolingPlant|CondenserPlant)-([\w-]+)/, '\1-next-\2') unless share
+      twin = find(doc, '//HVACSystems').add_element(element(xml))
+      twin.delete_element(find(twin, 'Plants')) if share
+      set_premises(twin, section_links('Section-next'))
+      doc
+    end
+
+    %w[ptac_hot_water_coil hot_water_baseboard_ptac four_pipe_fan_coil].each do |name|
+      it "merges #{name} only with the same water plants" do
+        compatible = plan_as_boss(split_systems(name))
+        expect(compatible.status).to eq(:topology), compatible.messages.join("\n")
+        expect(compatible.steps.size).to eq(2)
+
+        separate = plan_as_boss(split_systems(name, share: false))
+        expect(separate.status).to eq(:fallback)
+        expect(separate.steps).to be_empty
+        expect(separate.messages.join).to include('HVACSystem-1', 'HVACSystem-next-1', 'HeatingPlant-1', 'HeatingPlant-next-1')
+        next unless name == 'four_pipe_fan_coil'
+
+        expect(separate.messages.join).to include('CoolingPlant-next-1', 'CondenserPlant-next-Tower')
+      end
+    end
+
+    %w[packaged_vav_hw_reheat vav_hw_reheat].each do |name|
+      it "does not collapse two #{name} air systems sharing a plant" do
+        plan = plan_as_boss(split_systems(name))
+        expect(plan.status).to eq(:fallback)
+        expect(plan.messages.join).to include('distinct air systems', 'CoolingSource-1', 'CoolingSource-next-1')
+        expect(plan.messages.join).not_to include('distinct heating plants')
+      end
+    end
+
+    it 'does not split per-zone equipment on different air-cooled DX condensers' do
+      terminals = %w[1 2].map do |id|
+        result.call(hvac_system_id: "H-#{id}", group_key: [:delivery, "D-#{id}"], plant_ids: { dx_condenser: "CN-#{id}" })
+      end
+      expect(plan_for(terminals, hvac_systems).status).to eq(:topology)
+    end
+
+    it 'distinguishes a shared air handler from split chillers, towers or cooling sources within one system' do
+      plants = { heating_plant: 'HP', cooling_plant: 'CP', condenser_plant: 'Tower' }
+      vav = result.call(measure: 'hvac_vav_hw_reheat', plant_ids: plants, group_key: [:cooling_source, 'CS'],
+                        air_loop: { layout: :shared, delivery_ids: ['D-1'] })
+      second = vav.dup
+      second.air_loop = { layout: :shared, delivery_ids: ['D-2'] }
+      expect(plan_for([vav, second], hvac_systems).status).to eq(:topology)
+      [:cooling_plant, :condenser_plant].each do |kind|
+        second.plant_ids = plants.merge(kind => 'Other')
+        expect(plan_for([vav, second], hvac_systems).messages.join).to include(plants[kind], 'Other')
+      end
+      second.plant_ids = plants
+      second.group_key = [:cooling_source, 'CS-2']
+      expect(plan_for([vav, second], hvac_systems).messages.join).to include('distinct air systems', 'CS-2')
+    end
+
+    it 'does not borrow a plant when inclusion or exclusion removes its owner' do
+      systems = find(split_systems('ptac_hot_water_coil'), '//HVACSystems')
+      [{ include_system_ids: ['HVACSystem-next-1'] }, { exclude_system_ids: ['HVACSystem-1'] }].each do |options|
+        plan = described_class.new.plan(systems, '90.1-2019', **options)
+        expect(plan.status).to eq(:fallback)
+        expect(plan.messages.join).to include('HeatingPlant-1', 'excluded')
+      end
+    end
+  end
+
   describe 'building:' do
     def stub_matcher(results)
       instance_double(BOSS::HvacConfigurationMatcher).tap { |matcher| allow(matcher).to receive(:match).and_return(results) }

@@ -146,7 +146,7 @@ A missing `OccupancyClassification` stops the write with a one-line error. A mis
      then sizing and efficiency -->
 ```
 
-The rooftop-AC rule requires all of this except the optional `FurnaceType`. Sources and plants must sit in the HVACSystem whose Deliveries reference them. Any `PrincipalHVACSystemType` is ignored on this path.
+The rooftop-AC rule requires all of this except the optional `FurnaceType`. Sources and deliveries must be in the same HVACSystem. A unique heating, cooling or condenser plant can be referenced across retained HVACSystems serving the modeled building. That includes reheat and chiller-to-condenser links. Any `PrincipalHVACSystemType` is ignored on this path.
 
 Neither path takes efficiencies, capacities, unit counts, recovery effectiveness, thermostats or water heating from the file, nor yet infiltration, schedules and wall, roof and slab R or U ([coming next](#coming-next-more-l200-inputs)).
 
@@ -158,9 +158,9 @@ Notes (integrated outdoor air, Unknown ventilation, HRV or ERV, unreferenced sou
 
 1. **Is there a `Systems/HVACSystems` element?** `No HVACSystems in the facility.`
 2. **Is the template supported?** The default year mapping always gives one. `-v CaliforniaTitle24` gives DEER templates, so it always takes the L100 path.
-3. **Is any HVACSystem left after dropping proposed ones?** An HVACSystem that a Measure names as `AlternativeSystemReplacement`, `AlternativeSystemAdded` or `ModifiedSystem` is dropped, whatever the Measure's `ImplementationStatus`. A proposed Delivery or OtherHVACSystem inside a planned HVACSystem fails, so keep proposed records in their own HVACSystem. Proposed sources and plants aren't checked.
+3. **Is any HVACSystem left after dropping proposed ones?** An HVACSystem that a Measure names as `AlternativeSystemReplacement`, `AlternativeSystemAdded` or `ModifiedSystem` is dropped, whatever the Measure's `ImplementationStatus`. A proposed Delivery or OtherHVACSystem inside a planned HVACSystem fails, so keep proposed records in their own HVACSystem. A system cannot borrow a proposed plant. Local sources and plants are not individually filtered.
 4. **Does every record match a supported rule or carry only a note?** Fails on only `PrincipalHVACSystemType` (`Only family-level data…`, as in `L100_Audit-1.0.0` and `example-smalloffice-level1`), a Delivery with no `LinkedPremises` on it or its HVACSystem, a mapping gap, an unsupported type, a conflict, or PTAC heating-only and cooling-only deliveries that can't pair. Values must match the 2.7.0 enumerations exactly (`Single zone`, not `single zone`). BOSS doesn't validate the file; use the BuildingSync validator first.
-5. **One conditioning configuration?** Same measure and arguments count as one, even across HVACSystems; BOSS doesn't check that merged matches share a plant. `Expected one conditioning configuration, found N; zone-level binding is not supported.`
+5. **One conditioning configuration?** Equal measures and arguments can combine only when their water plants and shared air system agree. Per-zone packaged DX equipment can have independent air-cooled condensers. Different boilers, chillers, towers or VAV air systems must not collapse into a single call. `Expected one conditioning configuration, found N; zone-level binding is not supported.`
 6. **At most one ventilation configuration?** `Expected at most one ventilation configuration, found N.`
 7. **Is any ventilation configuration paired with conditioning that builds no air loop?** That is PTAC, PTHP, four-pipe fan coil, VRF, PTAC with hot-water coil, or baseboard with cooling-only PTACs.
 8. **HRV or ERV only on the conditioning's air loop?** It needs an air loop with outdoor air (rooftop AC or heat pump, warm-air furnace, either VAV reheat, or central furnace with cooling-only PTACs), links to every such delivery, no separate ventilation, and no HRV and ERV mix ([README](../README.md#heat-and-energy-recovery)).
