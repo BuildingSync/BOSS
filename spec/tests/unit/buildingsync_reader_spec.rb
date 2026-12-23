@@ -1436,7 +1436,8 @@ RSpec.describe 'BuildingSyncReader' do
       r_value, u_factor = buidingsync_reader.get_roof_target_r_value_and_u_factor
 
       # Assertion
-      expect(r_value).to eq 6.25 * 0.176110
+      # 400 ft2 / (100 / R-10 + 300 / R-5) = R-5.71
+      expect(r_value).to eq 400 / 70.0 * 0.176110
       expect(u_factor).to eq nil
     end
 
@@ -1452,8 +1453,33 @@ RSpec.describe 'BuildingSyncReader' do
       r_value, u_factor = buidingsync_reader.get_roof_target_r_value_and_u_factor
 
       # Assertion
-      expect(r_value).to eq 6.25 * 0.176110
+      # 400 ft2 / (100 / R-10 + 300 / R-5) = R-5.71
+      expect(r_value).to eq 400 / 70.0 * 0.176110
       expect(u_factor).to eq nil
+    end
+
+    it "averages U-factors by area" do
+      doc = REXML::Document.new _wrap_doc(
+        [_build_section("attic", [roof_1, roof_2])],
+        ['<RoofSystem ID="Roof1"><RoofUFactor>0.1</RoofUFactor></RoofSystem>',
+         '<RoofSystem ID="Roof2"><RoofUFactor>0.2</RoofUFactor></RoofSystem>']
+      )
+
+      _r_value, u_factor = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).get_roof_target_r_value_and_u_factor
+
+      # (100 * 0.1 + 300 * 0.2) / 400 = 0.175
+      expect(u_factor).to be_within(0.0001).of(0.175 * 5.678263)
+    end
+
+    it "ignores a roof system that no section uses, even with an R-value of 0" do
+      doc = REXML::Document.new _wrap_doc(
+        [_build_section("attic", [roof_1])],
+        [roof_system_1, '<RoofSystem ID="Unused"><RoofRValue>0</RoofRValue></RoofSystem>']
+      )
+
+      r_value, _u_factor = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).get_roof_target_r_value_and_u_factor
+
+      expect(r_value).to eq 10 * 0.176110
     end
 
     it "works with a section that has no SectionType" do
@@ -1559,7 +1585,8 @@ RSpec.describe 'BuildingSyncReader' do
       r_value, u_factor = buidingsync_reader.get_roof_target_r_value_and_u_factor
 
       # Assertion
-      expect(r_value).to eq 6.25 * 0.176110
+      # 400 ft2 / (100 / R-10 + 300 / R-5) = R-5.71
+      expect(r_value).to eq 400 / 70.0 * 0.176110
       expect(u_factor).to eq nil
     end
 

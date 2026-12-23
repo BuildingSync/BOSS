@@ -34,7 +34,13 @@ module RValueAndUFactorCalculator
         return nil
       end
 
-      sum = (data_by_id.map{|k, v|  v[field_to_sum.to_sym] * (v[:area] / total_area)}).sum
+      if field_to_sum == "r_value"
+        # heat loss follows area / R, so average 1/R rather than R
+        heat_loss = (data_by_id.filter{|k, v| v[:area] > 0}.map{|k, v| v[:area] / v[:r_value]}).sum
+        sum = total_area / heat_loss
+      else
+        sum = (data_by_id.map{|k, v|  v[field_to_sum.to_sym] * (v[:area] / total_area)}).sum
+      end
       BOSS.BOSS_logger.info("|\t|\t|\t|\t  weighted average of #{field_to_sum} calculated to be #{sum}")
 
       return sum
