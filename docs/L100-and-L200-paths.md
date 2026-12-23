@@ -2,7 +2,7 @@
 
 BOSS has no audit-level switch. While it writes the OpenStudio workflow (OSW), its HVAC planner reads `HVACSystems` and picks one of two paths ([terms](../README.md#terms)):
 
-- **L200 path**: the template (the standard version BOSS picks from the building's year, such as 90.1-2013) is supported, every existing HVAC record matches a supported configuration, and the matches form one configuration serving the whole modeled building. buildingsync-measures-gem builds that system, sized with the template's efficiencies. An audited HRV or ERV is added after sizing.
+- **L200 path**: the template (the standard version BOSS picks from the building's year, such as 90.1-2010) is supported, every existing HVAC record matches a supported configuration, and the matches form one configuration serving the whole modeled building. buildingsync-measures-gem builds that system, sized with the template's efficiencies. An audited HRV or ERV is added after sizing.
 - **L100 path**: anything else. `create_typical_building_from_model` (create_typical below) adds HVAC from the building type and any `PrincipalHVACSystemType`.
 
 Everything else is the same on both paths. Falling back to L100 is not an error: the write succeeds and the CLI, log and report say [which path it took](../README.md#which-hvac-path-did-a-run-take). With [`--require-detailed hvac`](../README.md#options), a fallback fails the write instead.
@@ -89,7 +89,7 @@ Outside `HVACSystems`, both paths read the file the same way. These excerpts com
   <FloorAreas><FloorArea>
     <FloorAreaType>Gross</FloorAreaType><FloorAreaValue>5500</FloorAreaValue>
   </FloorArea></FloorAreas>
-  <!-- required, or YearOfLastMajorRemodel, which wins: 2012 → 90.1-2013 -->
+  <!-- required, or YearOfLastMajorRemodel, which wins: 2012 → 90.1-2010 -->
   <YearOfConstruction>2012</YearOfConstruction>
 </Building>
 ```
@@ -192,7 +192,7 @@ Both pairs were run through BOSS. L200 detail changes the backup heat in the fir
 
 ### Two PTAC buildings, one at L100 and one at L200
 
-[`L100_Audit-1.0.0.xml`](../spec/files/v2.7.0/L100_Audit-1.0.0.xml) (Rome, GA, 2 floors above and 2 below, 4 zones, 90.1-2019) and [`l200_hvac/l200_ptac_ventilation_only.xml`](../spec/files/v2.7.0/l200_hvac/l200_ptac_ventilation_only.xml) (Denver, 1 floor, 9 zones, 90.1-2013).
+[`L100_Audit-1.0.0.xml`](../spec/files/v2.7.0/L100_Audit-1.0.0.xml) (Rome, GA, 2 floors above and 2 below, 4 zones, 90.1-2013) and [`l200_hvac/l200_ptac_ventilation_only.xml`](../spec/files/v2.7.0/l200_hvac/l200_ptac_ventilation_only.xml) (Denver, 1 floor, 9 zones, 90.1-2010).
 
 | L100: `system_type = "PTAC with gas coil"` | L200: `hvac_ptac` + `hvac_ventilation_only` |
 | --- | --- |

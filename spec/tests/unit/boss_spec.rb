@@ -643,7 +643,7 @@ RSpec.describe BOSS::Boss do
       expect(lines[planning]).to start_with('I +++++').and end_with('+++++')
       # The reader's building-type and template lookups are not logged before the block.
       expect(lines[...planning]).to be_empty
-      expect(lines[planning + 1, 3]).to eq ["I |\t- checking inputs...", "I |\t  1 HVACSystem; template 90.1-2019 (supported)",
+      expect(lines[planning + 1, 3]).to eq ["I |\t- checking inputs...", "I |\t  1 HVACSystem; template 90.1-2016 (supported)",
                                             "I |\t  building type: MediumOffice"]
       block = lines[planning..planned]
       expect(block).to include("I |\t- excluding proposed systems...", "I |\t- matching HVAC records...",
