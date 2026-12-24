@@ -1579,7 +1579,18 @@ RSpec.describe 'BuildingSyncReader' do
         [_build_section("attic", [roof_1, roof_2.sub("300", "100")])],
         ['<RoofSystem ID="Roof1"></RoofSystem>', roof_system_2]
       )
-      expect(BOSS.BOSS_logger).to receive(:warn).with(/do not have an r_value, so the average of the others is used.*Roof1/)
+      expect(BOSS.BOSS_logger).to receive(:warn).with(/do not have an r_value above 0, so the average of the others is used.*Roof1/)
+
+      r_value, _u_factor = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).get_roof_target_r_value_and_u_factor
+
+      expect(r_value).to eq 5 * 0.176110
+    end
+
+    it "treats an R-value of 0 as no value" do
+      doc = REXML::Document.new _wrap_doc(
+        [_build_section("attic", [roof_1, roof_2])],
+        ['<RoofSystem ID="Roof1"><RoofRValue>0</RoofRValue></RoofSystem>', roof_system_2]
+      )
 
       r_value, _u_factor = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).get_roof_target_r_value_and_u_factor
 
@@ -1592,7 +1603,7 @@ RSpec.describe 'BuildingSyncReader' do
         [_build_section("attic", [roof_1, roof_2.sub("300", "101")])],
         [roof_system_1, '<RoofSystem ID="Roof2"></RoofSystem>']
       )
-      expect(BOSS.BOSS_logger).to receive(:warn).with(/more than half of the Roof area has no r_value.*Roof2/)
+      expect(BOSS.BOSS_logger).to receive(:warn).with(/more than half of the Roof area has no r_value above 0.*Roof2/)
 
       r_value, _u_factor = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).get_roof_target_r_value_and_u_factor
 

@@ -14,6 +14,8 @@ module RValueAndUFactorCalculator
     systems.each do |system|
       id = system.attributes["ID"]
       data_by_id[id][:r_value] = system.elements[r_value_path]&.first&.to_s&.to_f
+      # an R-value of 0 can't be averaged as 1/R, so treat it as missing
+      data_by_id[id][:r_value] = nil if data_by_id[id][:r_value] == 0
       data_by_id[id][:u_factor] = system.elements[u_factor_path]&.first&.to_s&.to_f
     end
 
@@ -42,15 +44,15 @@ module RValueAndUFactorCalculator
       # leave out types that these sections don't use
       missing_data = missing_data.filter {|key, value| value[:area] > 0}
       if known_area < total_area * MINIMUM_ENVELOPE_COVERAGE
-        BOSS.BOSS_logger.warn("|\t|\t|\t|\t  Cannot calculate weighted #{field_to_sum} as more than half of the #{system_name} area has no #{field_to_sum}: #{missing_data.keys}")
+        BOSS.BOSS_logger.warn("|\t|\t|\t|\t  Cannot calculate weighted #{field_to_sum} as more than half of the #{system_name} area has no #{field_to_sum} above 0: #{missing_data.keys}")
         return nil
       elsif !missing_data.empty?
-        BOSS.BOSS_logger.warn("|\t|\t|\t|\t  These #{system_name} do not have an #{field_to_sum}, so the average of the others is used for them: #{missing_data.keys}")
+        BOSS.BOSS_logger.warn("|\t|\t|\t|\t  These #{system_name} do not have an #{field_to_sum} above 0, so the average of the others is used for them: #{missing_data.keys}")
       end
 
       if field_to_sum == "r_value"
         # heat loss follows area / R, so average 1/R rather than R
-        heat_loss = (data_by_id.filter{|k, v| v[:area] > 0}.map{|k, v| v[:area] / v[:r_value]}).sum
+        heat_loss = (data_by_id.map{|k, v| v[:area] / v[:r_value]}).sum
         sum = known_area / heat_loss
       else
         sum = (data_by_id.map{|k, v|  v[field_to_sum.to_sym] * (v[:area] / known_area)}).sum
