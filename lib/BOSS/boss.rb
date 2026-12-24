@@ -126,8 +126,8 @@ module BOSS
     end
 
     # The standards building type create_typical gets as bldg_type_a, or nil when the file doesn't
-    # determine one (the reader returns its candidate list when no size band fits, and raises when
-    # there is no OccupancyClassification). Planning stays total; create_bar reports the problem later.
+    # determine one (the reader raises when there is no OccupancyClassification, or none that BOSS
+    # supports). Planning stays total; create_bar reports the problem later.
     def baseline_building_type(bsync_reader)
       building_type = bsync_reader.get_building_type_and_bar_division_method&.first
       building_type.is_a?(String) ? building_type : nil

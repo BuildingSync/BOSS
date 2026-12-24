@@ -56,12 +56,37 @@ module BuildingSyncToOSSystemMaps
             "Aluminum uncategorized" => "Aluminum",
             "Aluminum no thermal break" => "Aluminum",
             "Aluminum thermal break" => "Thermally Broken Aluminum",
-            # "Clad" => "",
-            # "Composite" => "",
-            # "Fiberglass" => "",
-            # "Steel" => "",
-            # "Vinyl" => "",
+            "Clad" => "Wood",
+            "Composite" => "Wood",
+            "Fiberglass" => "Wood",
+            "Steel" => "Aluminum",
+            "Vinyl" => "Wood",
             "Wood" => "Wood",
         }
+    end
+
+    # The replace_baseline_windows measure accepts only 12 window_pane_type names, and uses the name only as a
+    # label: the window's U-factor, SHGC and VT set its performance.
+    # @return [String] the accepted name closest to the mapped values, any of which may be nil
+    def self.get_window_pane_type(layers, glass, frame)
+        layers ||= "Double"
+        glass ||= "No LowE - Clear"
+        frame ||= "Aluminum"
+        low_e, tint = glass.split(" - ")
+
+        if layers == "Single"
+            low_e = "No LowE"
+            frame = "Aluminum" if frame == "Thermally Broken Aluminum"
+        elsif layers == "Triple"
+            low_e = "LowE"
+            frame = "Thermally Broken Aluminum"
+        elsif low_e == "No LowE"
+            frame = "Aluminum"
+        elsif frame == "Wood"
+            # a wood or vinyl frame insulates more like thermally broken aluminum than like plain aluminum
+            frame = "Thermally Broken Aluminum"
+        end
+
+        "#{layers} - #{low_e} - #{tint} - #{frame}"
     end
 end

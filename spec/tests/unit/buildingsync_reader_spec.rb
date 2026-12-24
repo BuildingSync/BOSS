@@ -186,6 +186,27 @@ RSpec.describe 'BuildingSyncReader' do
       expect(File.basename(epw_file_path)).to eq "USA_CA_San.Deigo-Brown.Field.Muni.AP.722904_TMY3.epw"
     end
 
+    it "get from climate zones 7 and 8, which BuildingSync gives without a letter" do
+      weather_files = {
+        "7" => "USA_MN_International.Falls.Intl.AP.727470_TMY3.epw",
+        "8" => "USA_AK_Fairbanks.Intl.AP.702610_TMY3.epw"
+      }
+      weather_files.each do |zone, weather_file|
+        doc = REXML::Document.new wrap_in_site(<<~XML)
+          <Buildings>
+            <Building>
+              <ClimateZoneType><ASHRAE><ClimateZone>#{zone}</ClimateZone></ASHRAE></ClimateZoneType>
+            </Building>
+          </Buildings>
+        XML
+
+        buidingsync_reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+
+        expect(buidingsync_reader.get_climate_zone).to eq "ASHRAE 169-2013-#{zone}A"
+        expect(File.basename(buidingsync_reader.get_epw_file_path)).to eq weather_file
+      end
+    end
+
     it "return nil" do
     end
   end
@@ -252,6 +273,45 @@ RSpec.describe 'BuildingSyncReader' do
   end
 
   describe 'get_building_type_and_bar_division_method should' do
+    def reader_with_occupancy(occupancy_classification)
+      doc = REXML::Document.new wrap_in_site(<<~XML)
+        <Buildings>
+          <Building>
+            <OccupancyClassification>#{occupancy_classification}</OccupancyClassification>
+            <FloorAreas>
+              <FloorArea><FloorAreaType>Gross</FloorAreaType><FloorAreaValue>10000</FloorAreaValue></FloorArea>
+            </FloorAreas>
+          </Building>
+        </Buildings>
+      XML
+      BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+    end
+
+    it "find the building type of a strip mall" do
+      building_type, _bar_division_method = reader_with_occupancy("Retail-Strip mall").get_building_type_and_bar_division_method
+
+      expect(building_type).to eq "RetailStripmall"
+    end
+
+    it "raise an error that names an OccupancyClassification BOSS doesn't support" do
+      reader = reader_with_occupancy("Agricultural estate")
+
+      expect { reader.get_building_type_and_bar_division_method }
+        .to raise_error(BOSS::BaselineError, /no building type for OccupancyClassification 'Agricultural estate'. It supports: Retail,/)
+    end
+
+    it "only use names that BuildingSync and OpenStudio know" do
+      schema = File.read(File.expand_path('../../schemas/BuildingSync-2.7.0.xsd', __dir__))
+      openstudio_names = OpenstudioStandards::CreateTypical.get_building_types.map(&:to_s)
+      building_types = JSON.parse(File.read(BUILDING_TYPES_BY_OCCUPANCY_CLASSIFICATION_PATH))
+
+      building_types.each do |occupancy_classification, sizes|
+        expect(schema).to include("<xs:enumeration value=\"#{occupancy_classification}\"/>")
+        sizes.each do |size|
+          expect(openstudio_names).to include(*size["standards_building_type"].values)
+        end
+      end
+    end
   end
 
   describe 'get_total_floor_area should' do
@@ -460,6 +520,78 @@ RSpec.describe 'BuildingSyncReader' do
       expect(buidingsync_reader.get_total_installed_power).to eq 5
     end
 
+    it 'leave out outside lighting, even without InstalledPower' do
+      doc = REXML::Document.new wrap_in_systems(<<~XML)
+        <LightingSystems>
+          <LightingSystem ID="Office">
+            <InstalledPower>2</InstalledPower>
+            <OutsideLighting>false</OutsideLighting>
+          </LightingSystem>
+          <LightingSystem ID="Parking">
+            <InstalledPower>3</InstalledPower>
+            <OutsideLighting>true</OutsideLighting>
+          </LightingSystem>
+          <LightingSystem ID="Facade">
+            <OutsideLighting>true</OutsideLighting>
+          </LightingSystem>
+        </LightingSystems>
+      XML
+
+      reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+
+      expect(reader.get_total_installed_power).to eq 2
+    end
+
+    it 'return nil when all lighting is outside' do
+      doc = REXML::Document.new wrap_in_systems(<<~XML)
+        <LightingSystems>
+          <LightingSystem ID="Parking">
+            <InstalledPower>3</InstalledPower>
+            <OutsideLighting>true</OutsideLighting>
+          </LightingSystem>
+        </LightingSystems>
+      XML
+
+      reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+
+      expect(reader.get_total_installed_power).to be_nil
+    end
+
+    it 'leave out lighting that serves only another building' do
+      doc = REXML::Document.new(<<~XML)
+        <BuildingSync>
+          <Facilities>
+            <Facility>
+              <Sites>
+                <Site>
+                  <Buildings>
+                    <Building ID="Building-1"/>
+                    <Building ID="Building-2"/>
+                  </Buildings>
+                </Site>
+              </Sites>
+              <Systems>
+                <LightingSystems>
+                  <LightingSystem ID="Lighting-1">
+                    <InstalledPower>2</InstalledPower>
+                    <LinkedPremises><Building><LinkedBuildingID IDref="Building-1"/></Building></LinkedPremises>
+                  </LightingSystem>
+                  <LightingSystem ID="Lighting-2">
+                    <InstalledPower>3</InstalledPower>
+                    <LinkedPremises><Building><LinkedBuildingID IDref="Building-2"/></Building></LinkedPremises>
+                  </LightingSystem>
+                </LightingSystems>
+              </Systems>
+            </Facility>
+          </Facilities>
+        </BuildingSync>
+      XML
+
+      reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+
+      expect(reader.get_total_installed_power).to eq 2
+    end
+
     it "return nil if any LightingSystem has nil InstalledPower" do
       # Set Up
       doc = REXML::Document.new wrap_in_systems(<<~XML)
@@ -630,11 +762,11 @@ RSpec.describe 'BuildingSyncReader' do
     end
 
     it 'use one PlugLoad linked to a Section as the density' do
-      expect(reader_with_sections(plug_load('PlugLoad-1', 0.63, section_link('Section-A'))).get_plug_load_density).to eq 0.63
+      expect(reader_with_sections(plug_load('PlugLoad-1', 0.63, section_link('Section-B'))).get_plug_load_density).to eq 0.63
     end
 
     it 'add up PlugLoads on the same Section' do
-      plug_loads = plug_load('PlugLoad-1', 0.5, section_link('Section-A')) + plug_load('PlugLoad-2', 0.25, section_link('Section-A'))
+      plug_loads = plug_load('PlugLoad-1', 0.5, section_link('Section-B')) + plug_load('PlugLoad-2', 0.25, section_link('Section-B'))
       expect(reader_with_sections(plug_loads).get_plug_load_density).to eq 0.75
     end
 
@@ -646,8 +778,28 @@ RSpec.describe 'BuildingSyncReader' do
 
     it 'average over the Sections the PlugLoads cover, not the whole building' do
       plug_loads = plug_load('PlugLoad-A', 2, section_link('Section-A')) + plug_load('PlugLoad-B', 1, section_link('Section-B'))
-      reader = reader_with_sections(plug_loads, building_area: 10000)
+      # the Sections are 4000 ft2, exactly half of the building
+      reader = reader_with_sections(plug_loads, building_area: 8000)
       expect(reader.get_plug_load_density).to eq 1.25
+    end
+
+    it 'use the largest area when PlugLoads give different areas for the same Section' do
+      small_link = "<Section><LinkedSectionID IDref=\"Section-B\">#{gross(300)}</LinkedSectionID></Section>"
+      plug_loads = plug_load('PlugLoad-1', 1, section_link('Section-B')) + plug_load('PlugLoad-2', 2, small_link)
+      # Section-B is 3000 of the building's 4000 ft2, so PlugLoad-1 covers enough of it
+      expect(reader_with_sections(plug_loads).get_plug_load_density).to eq 3
+    end
+
+    it 'return nil, with a warning, when the PlugLoads cover less than half of the building' do
+      # Section-A is 1000 of the building's 4000 ft2
+      server_room = plug_load('PlugLoad-A', 20, section_link('Section-A'))
+      expect(BOSS.BOSS_logger).to receive(:warn).with(/plug loads cover only 1000 of the building's 4000 ft2/)
+      expect(reader_with_sections(server_room).get_plug_load_density).to be_nil
+
+      # Section-A and Section-B are 4000 of the building's 10000 ft2
+      plug_loads = plug_load('PlugLoad-A', 2, section_link('Section-A')) + plug_load('PlugLoad-B', 1, section_link('Section-B'))
+      expect(BOSS.BOSS_logger).to receive(:warn).with(/plug loads cover only 4000 of the building's 10000 ft2/)
+      expect(reader_with_sections(plug_loads, building_area: 10000).get_plug_load_density).to be_nil
     end
 
     it 'count a PlugLoad linked to several Sections over all of them' do
@@ -735,7 +887,7 @@ RSpec.describe 'BuildingSyncReader' do
 
     it 'count a Space inside a covered Section once in the covered area' do
       buildings = <<~XML
-        <Building ID="Building-1">#{gross(4000)}<Sections>
+        <Building ID="Building-1">#{gross(1500)}<Sections>
           <Section ID="Section-A">#{gross(1000)}<ThermalZones><ThermalZone ID="TZ-1"><Spaces>
             <Space ID="Space-1">#{gross(200)}</Space>
           </Spaces></ThermalZone></ThermalZones></Section>
@@ -879,6 +1031,29 @@ RSpec.describe 'BuildingSyncReader' do
                                              existing_kind: 'ExistingSystemAffected')
       expect(reader.get_proposed_system_ids).to eq []
       expect(reader.get_total_installed_power).to eq 5
+    end
+
+    it 'leave out proposed windows' do
+      windows = <<~XML
+        <FenestrationSystems>
+          <FenestrationSystem ID="Window-new">
+            <FenestrationType><Window/></FenestrationType>
+            <FenestrationUFactor>0.3</FenestrationUFactor>
+            <SolarHeatGainCoefficient>0.4</SolarHeatGainCoefficient>
+            <VisibleTransmittance>0.6</VisibleTransmittance>
+          </FenestrationSystem>
+          <FenestrationSystem ID="Window-1">
+            <FenestrationType><Window/></FenestrationType>
+            <FenestrationUFactor>1.2</FenestrationUFactor>
+            <SolarHeatGainCoefficient>0.4</SolarHeatGainCoefficient>
+            <VisibleTransmittance>0.6</VisibleTransmittance>
+          </FenestrationSystem>
+        </FenestrationSystems>
+      XML
+
+      _name, u_factor = reader_with_measure(windows, proposed: ['Window-new'], existing: ['Window-1']).get_window_data
+
+      expect(u_factor).to eq '1.2'
     end
 
     it 'not skip the step because a proposed system has no InstalledPower' do
@@ -1031,7 +1206,6 @@ RSpec.describe 'BuildingSyncReader' do
           <TightnessFitCondition>Average</TightnessFitCondition>
           <GlassType>Clear uncoated</GlassType>
           <FenestrationGlassLayers>Single pane</FenestrationGlassLayers>
-          <SolarHeatGainCoefficient>0.391000</SolarHeatGainCoefficient>
           <VisibleTransmittance>0.391000</VisibleTransmittance>
           <FenestrationUFactor>3.241000</FenestrationUFactor>
         </FenestrationSystem>
@@ -1103,6 +1277,108 @@ RSpec.describe 'BuildingSyncReader' do
       expect(fenestration_u_factor).to eq "3.241000"
       expect(solar_heat_gain_coefficient).to eq "0.391000"
       expect(visible_transmittance).to eq "0.391000"
+    end
+
+    it 'use a window with any frame, or with no frame, glass or layers given' do
+      vinyl_window = good_window.sub('Aluminum no thermal break', 'Vinyl')
+      doc = REXML::Document.new wrap_in_systems("<FenestrationSystems>#{vinyl_window}</FenestrationSystems>")
+      reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+      expect(reader.get_window_data).to eq ['Single - No LowE - Clear - Wood', '3.241000', '0.391000', '0.391000']
+
+      doc = REXML::Document.new wrap_in_systems(<<~XML)
+        <FenestrationSystems>
+          <FenestrationSystem ID="Window-1">
+            <FenestrationType><Window/></FenestrationType>
+            <FenestrationUFactor>0.5</FenestrationUFactor>
+            <SolarHeatGainCoefficient>0.4</SolarHeatGainCoefficient>
+            <VisibleTransmittance>0.6</VisibleTransmittance>
+          </FenestrationSystem>
+        </FenestrationSystems>
+      XML
+      reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+      expect(reader.get_window_data).to eq ['Double - No LowE - Clear - Aluminum', '0.5', '0.4', '0.6']
+    end
+
+    it 'use 1 / R-value when there is no U-factor' do
+      r_value_window = good_window.sub('<FenestrationUFactor>3.241000</FenestrationUFactor>', '<FenestrationRValue>2</FenestrationRValue>')
+      doc = REXML::Document.new wrap_in_systems("<FenestrationSystems>#{r_value_window}</FenestrationSystems>")
+
+      _name, u_factor = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).get_window_data
+
+      expect(u_factor).to eq '0.5'
+    end
+
+    it 'skip a window without a U-factor, SHGC or VT' do
+      ['FenestrationUFactor', 'SolarHeatGainCoefficient', 'VisibleTransmittance'].each do |name|
+        incomplete_window = good_window.sub(/<#{name}>.*<\/#{name}>/, '')
+        doc = REXML::Document.new wrap_in_systems("<FenestrationSystems>#{incomplete_window}</FenestrationSystems>")
+
+        expect(BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).get_window_data).to be_nil
+      end
+    end
+
+    it 'leave out a window that serves only another building' do
+      linked = '<LinkedPremises><Building><LinkedBuildingID IDref="Building-2"/></Building></LinkedPremises></FenestrationSystem>'
+      other_window = good_window.sub('</FenestrationSystem>', linked)
+      doc = REXML::Document.new(<<~XML)
+        <BuildingSync>
+          <Facilities>
+            <Facility>
+              <Sites>
+                <Site>
+                  <Buildings>
+                    <Building ID="Building-1"/>
+                    <Building ID="Building-2"/>
+                  </Buildings>
+                </Site>
+              </Sites>
+              <Systems>
+                <FenestrationSystems>#{other_window}</FenestrationSystems>
+              </Systems>
+            </Facility>
+          </Facilities>
+        </BuildingSync>
+      XML
+
+      expect(BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).get_window_data).to be_nil
+    end
+
+    it 'skip a window whose SHGC is a percentage' do
+      percent_window = good_window.sub('<SolarHeatGainCoefficient>0.391000', '<SolarHeatGainCoefficient>39.1')
+      doc = REXML::Document.new wrap_in_systems("<FenestrationSystems>#{percent_window}</FenestrationSystems>")
+
+      reader = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+
+      expect(reader.get_window_data).to be_nil
+    end
+
+    it 'give every kind of window a name that replace_baseline_windows accepts' do
+      accepted_names = [
+        'Single - No LowE - Clear - Aluminum',
+        'Single - No LowE - Clear - Wood',
+        'Single - No LowE - Tinted/Reflective - Aluminum',
+        'Single - No LowE - Tinted/Reflective - Wood',
+        'Double - LowE - Clear - Aluminum',
+        'Double - LowE - Clear - Thermally Broken Aluminum',
+        'Double - LowE - Tinted/Reflective - Aluminum',
+        'Double - LowE - Tinted/Reflective - Thermally Broken Aluminum',
+        'Double - No LowE - Clear - Aluminum',
+        'Double - No LowE - Tinted/Reflective - Aluminum',
+        'Triple - LowE - Clear - Thermally Broken Aluminum',
+        'Triple - LowE - Tinted/Reflective - Thermally Broken Aluminum'
+      ]
+      maps = BuildingSyncToOSSystemMaps
+      all_layers = maps.get_glass_layers_map.values + [nil]
+      all_glass = maps.get_glass_type_map.values + [nil]
+      all_frames = maps.get_frame_material_map.values + [nil]
+
+      all_layers.each do |layers|
+        all_glass.each do |glass|
+          all_frames.each do |frame|
+            expect(accepted_names).to include(maps.get_window_pane_type(layers, glass, frame))
+          end
+        end
+      end
     end
 
     it "return nil if there are no windows" do
@@ -1240,7 +1516,8 @@ RSpec.describe 'BuildingSyncReader' do
       r_value, u_factor = buidingsync_reader.get_roof_target_r_value_and_u_factor
 
       # Assertion
-      expect(r_value).to eq 6.25 * 0.176110
+      # 400 ft2 / (100 / R-10 + 300 / R-5) = R-5.71
+      expect(r_value).to eq 400 / 70.0 * 0.176110
       expect(u_factor).to eq nil
     end
 
@@ -1256,8 +1533,96 @@ RSpec.describe 'BuildingSyncReader' do
       r_value, u_factor = buidingsync_reader.get_roof_target_r_value_and_u_factor
 
       # Assertion
-      expect(r_value).to eq 6.25 * 0.176110
+      # 400 ft2 / (100 / R-10 + 300 / R-5) = R-5.71
+      expect(r_value).to eq 400 / 70.0 * 0.176110
       expect(u_factor).to eq nil
+    end
+
+    it "averages U-factors by area" do
+      doc = REXML::Document.new _wrap_doc(
+        [_build_section("attic", [roof_1, roof_2])],
+        ['<RoofSystem ID="Roof1"><RoofUFactor>0.1</RoofUFactor></RoofSystem>',
+         '<RoofSystem ID="Roof2"><RoofUFactor>0.2</RoofUFactor></RoofSystem>']
+      )
+
+      _r_value, u_factor = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).get_roof_target_r_value_and_u_factor
+
+      # (100 * 0.1 + 300 * 0.2) / 400 = 0.175
+      expect(u_factor).to be_within(0.0001).of(0.175 * 5.678263)
+    end
+
+    it "ignores a roof system that no section uses, even with an R-value of 0" do
+      doc = REXML::Document.new _wrap_doc(
+        [_build_section("attic", [roof_1])],
+        [roof_system_1, '<RoofSystem ID="Unused"><RoofRValue>0</RoofRValue></RoofSystem>']
+      )
+
+      r_value, _u_factor = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).get_roof_target_r_value_and_u_factor
+
+      expect(r_value).to eq 10 * 0.176110
+    end
+
+    it "ignores a roof system that no section uses and that has no value" do
+      doc = REXML::Document.new _wrap_doc(
+        [_build_section("attic", [roof_1])],
+        [roof_system_1, '<RoofSystem ID="Unused"></RoofSystem>']
+      )
+
+      r_value, _u_factor = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).get_roof_target_r_value_and_u_factor
+
+      expect(r_value).to eq 10 * 0.176110
+    end
+
+    it "uses the other roofs, with a warning, when half of the roof area has no value" do
+      # Roof1 and Roof2 are 100 ft2 each
+      doc = REXML::Document.new _wrap_doc(
+        [_build_section("attic", [roof_1, roof_2.sub("300", "100")])],
+        ['<RoofSystem ID="Roof1"></RoofSystem>', roof_system_2]
+      )
+      expect(BOSS.BOSS_logger).to receive(:warn).with(/do not have an r_value above 0, so the average of the others is used.*Roof1/)
+
+      r_value, _u_factor = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).get_roof_target_r_value_and_u_factor
+
+      expect(r_value).to eq 5 * 0.176110
+    end
+
+    it "treats an R-value of 0 as no value" do
+      doc = REXML::Document.new _wrap_doc(
+        [_build_section("attic", [roof_1, roof_2])],
+        ['<RoofSystem ID="Roof1"><RoofRValue>0</RoofRValue></RoofSystem>', roof_system_2]
+      )
+
+      r_value, _u_factor = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).get_roof_target_r_value_and_u_factor
+
+      expect(r_value).to eq 5 * 0.176110
+    end
+
+    it "finds no value, with a warning, when more than half of the roof area has no value" do
+      # Roof1 is 100 ft2 and Roof2 is 101 ft2
+      doc = REXML::Document.new _wrap_doc(
+        [_build_section("attic", [roof_1, roof_2.sub("300", "101")])],
+        [roof_system_1, '<RoofSystem ID="Roof2"></RoofSystem>']
+      )
+      expect(BOSS.BOSS_logger).to receive(:warn).with(/more than half of the Roof area has no r_value above 0.*Roof2/)
+
+      r_value, _u_factor = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).get_roof_target_r_value_and_u_factor
+
+      expect(r_value).to be_nil
+    end
+
+    it "uses the U-factors when more of the roof has a U-factor than an R-value" do
+      # only Roof2 has an R-value, and both roofs have a U-factor
+      doc = REXML::Document.new _wrap_doc(
+        [_build_section("attic", [roof_1, roof_2])],
+        ['<RoofSystem ID="Roof1"><RoofUFactor>0.1</RoofUFactor></RoofSystem>',
+         '<RoofSystem ID="Roof2"><RoofRValue>5</RoofRValue><RoofUFactor>0.2</RoofUFactor></RoofSystem>']
+      )
+
+      r_value, u_factor = BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1).get_roof_target_r_value_and_u_factor
+
+      expect(r_value).to be_nil
+      # (100 * 0.1 + 300 * 0.2) / 400 = 0.175
+      expect(u_factor).to be_within(0.0001).of(0.175 * 5.678263)
     end
 
     it "works with a section that has no SectionType" do
@@ -1363,7 +1728,8 @@ RSpec.describe 'BuildingSyncReader' do
       r_value, u_factor = buidingsync_reader.get_roof_target_r_value_and_u_factor
 
       # Assertion
-      expect(r_value).to eq 6.25 * 0.176110
+      # 400 ft2 / (100 / R-10 + 300 / R-5) = R-5.71
+      expect(r_value).to eq 400 / 70.0 * 0.176110
       expect(u_factor).to eq nil
     end
 

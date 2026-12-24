@@ -82,6 +82,8 @@ module BOSS
       end
 
       def _format_climate_zone(climate_zone, type)
+        # BuildingSync has zones 7 and 8 without a letter; OpenStudio only accepts them with one
+        climate_zone += "A" if type == "ASHRAE" && ["7", "8"].include?(climate_zone)
         return "ASHRAE 169-2013-#{climate_zone}" if type == "ASHRAE"
         return "CEC T24-CEC#{climate_zone.gsub('Climate Zone', '').strip}" if type == "CaliforniaTitle24"
       end
@@ -183,6 +185,9 @@ module BOSS
         BOSS.BOSS_logger.info("|\t|\t  found building type '#{standards_building_type}', bar division method '#{bar_division_method}'")
         return standards_building_type, bar_division_method
       end
+
+      raise BOSS::BaselineError.new("BOSS has no building type for OccupancyClassification '#{occupancy_classification}'. " \
+                                    "It supports: #{building_types_by_occupancy_classification.keys.join(', ')}", stage: 'input')
     end
 
     # tries to get total floor area from:
@@ -464,14 +469,16 @@ module BOSS
       systems
     end
 
-    # get sum of /Systems/LightingSystems/LightingSystem/InstalledPower, leaving out proposed systems
-    # @return [Float, nil] nil when there is no existing LightingSystem or one has no InstalledPower
+    # get sum of /Systems/LightingSystems/LightingSystem/InstalledPower, leaving out proposed systems, outside
+    # lighting and lighting that serves only other buildings
+    # @return [Float, nil] nil when there is no existing indoor LightingSystem or one has no InstalledPower
     def get_total_installed_power
       # if no lighting systems, return nil
       BOSS.BOSS_logger.info("|\t|\t|\t- finding all lighting system installed power...")
       lighting_systems = _get_baseline_systems('Systems/LightingSystems/LightingSystem', 'lighting systems')
+      lighting_systems = lighting_systems.select { |system| _lights_modeled_building?(system) }
       if lighting_systems.empty?
-        BOSS.BOSS_logger.info("|\t|\t|\t  no existing lighting systems found")
+        BOSS.BOSS_logger.info("|\t|\t|\t  no existing indoor lighting systems found")
         return nil
       end
 
@@ -488,8 +495,28 @@ module BOSS
       return all_installed_powers.sum
     end
 
+    # @return [Boolean] false for outside lighting and for lighting that serves only other buildings; logs why
+    def _lights_modeled_building?(lighting_system)
+      id = lighting_system.attributes['ID']
+      outside_lighting = lighting_system.elements["#{@ns}OutsideLighting"]&.text&.strip
+      if ['true', '1'].include?(outside_lighting)
+        BOSS.BOSS_logger.info("|\t|\t|\t  left out outside lighting: #{id}")
+        return false
+      end
+
+      if _get_plug_load_premises(lighting_system).nil?
+        BOSS.BOSS_logger.info("|\t|\t|\t  left out lighting that serves only premises outside the modeled building: #{id}")
+        return false
+      end
+
+      true
+    end
+
     # Plug load density (W/ft2) above which a single PlugLoad is logged as a possible unit mistake
     PLUG_LOAD_RECORD_WARNING = 10
+
+    # Smallest share of the building's floor area that PlugLoads must cover to be used for the whole building
+    PLUG_LOAD_MINIMUM_COVERAGE = 0.5
 
     # Plug load density for the whole building, in W/ft2, from /Systems/PlugLoads/PlugLoad/WeightedAverageLoad,
     # leaving out proposed systems.
@@ -506,7 +533,7 @@ module BOSS
     # So one PlugLoad per Section gives the area-weighted average of the Sections. A premises' floor area is
     # the FloorAreas on its link when given, else its own FloorAreas (a ThermalZone's is the sum of its Spaces).
     # @return [Float, nil] nil when there is no existing PlugLoad for the modeled Building, one has no numeric
-    #   WeightedAverageLoad, or a floor area needed to weight them is missing
+    #   WeightedAverageLoad, a floor area needed to weight them is missing, or they cover too little of the building
     def get_plug_load_density
       BOSS.BOSS_logger.info("|\t|\t|\t- finding all plug load systems weighted average load...")
       plug_loads = _get_baseline_systems('Systems/PlugLoads/PlugLoad', 'plug loads')
@@ -538,6 +565,8 @@ module BOSS
         end
       end
 
+      return nil if _plug_loads_cover_too_little?(premises)
+
       # on the same premises, densities add up and no floor area is needed
       return densities.sum if premises.map { |p| p[:ids] }.uniq.length == 1
 
@@ -559,6 +588,30 @@ module BOSS
       return watts / covered_area
     end
 
+    # The measure sets one density on the whole building, so a PlugLoad for one room, such as a server room, must
+    # not stand for all of it.
+    # @param premises [Array<Hash>] the _get_plug_load_premises of each PlugLoad
+    # @return [Boolean] true when they cover less than PLUG_LOAD_MINIMUM_COVERAGE of the building, false when they
+    #   cover enough or a floor area is missing, so it can't be checked
+    def _plug_loads_cover_too_little?(premises)
+      ids = premises.flat_map { |p| p[:ids] }.uniq
+      return false if ids.include?(:building)
+
+      areas = _get_outermost_premises(ids).map do |id|
+        # when PlugLoads give different areas for the same premises, use the largest
+        linked = premises.select { |p| p[:ids].include?(id) }
+        linked.map { |p| p[:link_areas][id] || _get_premises_floor_area(id) || 0 }.max
+      end
+      building_area = get_total_floor_area(4)
+      return false if building_area.nil? || areas.any? { |area| area <= 0 }
+      return false if areas.sum >= building_area * PLUG_LOAD_MINIMUM_COVERAGE
+
+      BOSS.BOSS_logger.warn("|\t|\t|\t  plug loads cover only #{areas.sum.round} of the building's #{building_area.round} ft2, " \
+                            "too little to use for the whole building; the template EPD is kept")
+      true
+    end
+
+    # Also used for LightingSystems, FenestrationSystems and AirInfiltrationSystems, whose LinkedPremises have the same form.
     # @return [Hash, nil] { ids: [:building] or the sorted premises IDs, link_areas: { id => floor area on the
     #   link } }, or nil when every premises the PlugLoad links is outside the modeled Building
     def _get_plug_load_premises(plug_load)
@@ -725,14 +778,16 @@ module BOSS
     )
   end
 
-    # first valid window that has all mappable fields
+    # first valid window that has a U-factor (or R-value), SHGC and VT
     def get_window_data
-      fenestration_systems = _get_systems("Fenestration", "#{@ns}FenestrationSystems/#{@ns}FenestrationSystem")
+      fenestration_systems = _get_baseline_systems('Systems/FenestrationSystems/FenestrationSystem', 'fenestration systems')
       return nil if fenestration_systems.nil? || fenestration_systems.empty?
 
       # get all windows
       BOSS.BOSS_logger.info("|\t|\t|\t- finding windows in fenestration systems...")
       windows = fenestration_systems.select {|fs| fs.elements["#{@ns}FenestrationType/#{@ns}Window"] }
+      # leave out windows that serve only other buildings
+      windows = windows.reject {|window| _get_plug_load_premises(window).nil? }
       if windows.empty?
         BOSS.BOSS_logger.info("|\t|\t|\t  #{windows.length} windows found")
         return nil
@@ -768,18 +823,16 @@ module BOSS
           "visible_transmittance: #{visible_transmittance}",
         ].join(', ')}")
 
-        # return if we can use this one
+        # return if we can use this one (EnergyPlus needs SHGC and VT between 0 and 1)
         if (
-          !os_fenestration_frame_material.nil? &&
-          !os_glass_type.nil? &&
-          !os_fenestration_glass_layers.nil? &&
-          !fenestration_u_factor.nil? &&
-          !solar_heat_gain_coefficient.nil? &&
-          !visible_transmittance.nil?
+          fenestration_u_factor.to_f > 0 &&
+          solar_heat_gain_coefficient.to_f > 0 && solar_heat_gain_coefficient.to_f < 1 &&
+          visible_transmittance.to_f > 0 && visible_transmittance.to_f < 1
         )
-          window_pane_type = [os_fenestration_glass_layers, os_glass_type, os_fenestration_frame_material].join(' - ')
+          window_pane_type = BuildingSyncToOSSystemMaps.get_window_pane_type(os_fenestration_glass_layers, os_glass_type, os_fenestration_frame_material)
           return window_pane_type, fenestration_u_factor, solar_heat_gain_coefficient, visible_transmittance
         end
+        BOSS.BOSS_logger.warn("|\t|\t|\t  #{window.attributes['ID']} not used: it needs a U-factor above 0, and SHGC and VT between 0 and 1")
       end
       # no valid windows
       BOSS.BOSS_logger.info("|\t|\t|\t  No valid windows found")
