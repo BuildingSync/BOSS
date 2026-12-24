@@ -19,24 +19,27 @@ flowchart TD
     s3 --> plan{{"All nine checks pass?<br/><code>BaselineHvacPlanner#35;plan</code>"}}
     plan -- "No: L100 path" --> a4["4 create_typical + HVAC"]
     plan -- "Yes: L200 path" --> b4["4 create_typical, no HVAC"]
-    b4 --> b5["5 Audited HVAC<br/><code>apply_hvac_topology_to_zone_scope</code>"]
-    b5 --> b6["6 Sizing and efficiency"]
-    b6 -. "audited HRV or ERV" .-> b6a["6a ComStock recovery"]
-    b6a -.-> b6b["6b Retune to the audited type"]
-    a4 --> s7["7 Lighting"]
-    b6 --> s7
-    b6b -.-> s7
-    s7 --> s8["8 Plug loads"]
-    s8 --> s9["9 Windows"]
-    s9 --> s10["10 Report"]
+    a4 --> s5["5 Infiltration"]
+    b4 --> s5
+    s5 -- "L200 path" --> b6["6 Audited HVAC<br/><code>apply_hvac_topology_to_zone_scope</code>"]
+    b6 --> b7["7 Sizing and efficiency"]
+    b7 -. "audited HRV or ERV" .-> b7a["7a ComStock recovery"]
+    b7a -.-> b7b["7b Retune to the audited type"]
+    s5 -- "L100 path" --> s8["8 Lighting"]
+    b7 --> s8
+    b7b -.-> s8
+    s8 --> s9["9 Plug loads"]
+    s9 --> s10["10 Windows"]
+    s10 --> s11["11 Wall and roof insulation"]
+    s11 --> s12["12 Report"]
 
     classDef l100 stroke:#990f3d,stroke-width:3px
     classDef l200 stroke:#0d7680,stroke-width:3px
     classDef opt stroke:#0d7680,stroke-width:3px,stroke-dasharray:6 4
     classDef decision stroke-width:3px
     class a4 l100
-    class b4,b5,b6 l200
-    class b6a,b6b opt
+    class b4,b6,b7 l200
+    class b7a,b7b opt
     class plan decision
 ```
 
@@ -56,22 +59,32 @@ BOSS models the first Building in the first Site of the first Facility. The [REA
 **L200 path**
 
 - **4 Typical building, no HVAC** (`add_hvac = false`): the same building as the L100 path, without heating or cooling; prototype exhaust fans stay.
-- **5 Audited HVAC** (`apply_hvac_topology_to_zone_scope`): runs the matched measure, such as `hvac_packaged_rooftop_heat_pump`, on `all_model_zones`. A second step adds `hvac_ventilation_only` or `hvac_doas` if the file has one.
-  - That includes plenums and zones without a thermostat, which create_typical skips, so they get equipment and outdoor air the L100 baseline doesn't give them ([buildingsync-measures-gem#16](https://github.com/BuildingSync/buildingsync-measures-gem/issues/16)).
-- **6 Sizing and efficiency** (`apply_standard_hvac_sizing_and_efficiency`): the HVAC part of create_typical: a sizing run, the template's efficiencies, and infiltration schedules tied to HVAC operation.
-- **6a Recovery** (ComStock `upgrade_hvac_exhaust_air_energy_or_heat_recovery`): only for an HRV or ERV integrated with central air (BOSS policy: a warning note). Adds recovery to each outdoor-air loop without an exchanger, except loops serving only kitchen or dining zones. Restaurant building types get neither 6a nor 6b, and a warning note.
-- **6b Retune** (`modify_existing_heat_recovery`): retunes every exchanger, including any step 6 added, to the audited type. HRV: latent effectiveness 0. ERV: the `comstock_erv` preset, so latent recovery stays in every climate zone.
+
+**Both paths, right after step 4**
+
+- **5 Infiltration** (`set_infiltration_by_ach`): the first `AirInfiltrationSystem` that covers the whole building and has a value above 0 in `ACH50` (divided by 20) or `ACHnatural`. Skipped, keeping the template's infiltration, if there is none. The value is a whole-building design rate: the measure spreads it over the zones that have infiltration, and the template's weather coefficients and HVAC schedules still vary it by hour.
+
+**L200 path, after step 5**
+
+- **6 Audited HVAC** (`apply_hvac_topology_to_zone_scope`): runs the matched measure, such as `hvac_packaged_rooftop_heat_pump`, on `all_model_zones`. A second step adds `hvac_ventilation_only` or `hvac_doas` if the file has one.
+  - That includes plenums and zones without a thermostat, which create_typical skips, so they get equipment and outdoor air the L100 baseline doesn't give them. The measure's `conditioned_model_zones` scope skips them, but BOSS doesn't use it yet.
+- **7 Sizing and efficiency** (`apply_standard_hvac_sizing_and_efficiency`): the HVAC part of create_typical: a sizing run, the template's efficiencies, and infiltration schedules tied to HVAC operation. The rate from step 5 stays.
+- **7a Recovery** (ComStock `upgrade_hvac_exhaust_air_energy_or_heat_recovery`): only for an HRV or ERV integrated with central air (BOSS policy: a warning note). Adds recovery to each outdoor-air loop without an exchanger, except loops serving only kitchen or dining zones. Restaurant building types get neither 7a nor 7b, and a warning note.
+- **7b Retune** (`modify_existing_heat_recovery`): retunes every exchanger, including any step 7 added, to the audited type. HRV: latent effectiveness 0. ERV: the `comstock_erv` preset, so latent recovery stays in every climate zone.
 
 **Both paths, after the HVAC**
 
-- **7 Lighting** (`SetLightingLoadsByLPD`): Σ `InstalledPower` ÷ floor area, without outside lighting or other buildings' lighting. Skipped, keeping the template LPD, if no LightingSystem is left, one lacks `InstalledPower`, or the sum is 0.
-- **8 Plug loads** (`set_electric_equipment_loads_by_epd`): `WeightedAverageLoad` (already W/ft²), area-weighted by premises. Warns above 10 W/ft². Skipped, keeping the template EPD, if no PlugLoad is left, a value isn't numeric or a floor area needed to weight them is missing, the PlugLoads are known to cover less than half of the building ([`L100_Audit-1.0.0.xml`](../spec/files/v2.7.0/L100_Audit-1.0.0.xml) covers 123 of 5,502 ft²), or the result is 0 or above 50 W/ft². Also deletes space-level equipment, including create_typical's elevators in buildings with 2+ floors.
-- **9 Windows** (`replace_baseline_windows`): U-factor (or 1 ÷ R-value), SHGC and VT of the first Window that has them, applied to every window. The measure's window type is only a label, so BOSS sends the closest name it accepts. Skipped if no Window has all three, with a U-factor above 0, and SHGC and VT between 0 and 1. Window area stays the template's.
-- **10 Report** (`openstudio_results`). Simulate with `-r` or `boss run_osw`.
+- **8 Lighting** (`SetLightingLoadsByLPD`): Σ `InstalledPower` ÷ floor area, without outside lighting or other buildings' lighting. Skipped, keeping the template LPD, if no LightingSystem is left, one lacks `InstalledPower`, or the sum is 0.
+- **9 Plug loads** (`set_electric_equipment_loads_by_epd`): `WeightedAverageLoad` (already W/ft²), area-weighted by premises. Warns above 10 W/ft². Skipped, keeping the template EPD, if no PlugLoad is left, a value isn't numeric or a floor area needed to weight them is missing, the PlugLoads are known to cover less than half of the building ([`L100_Audit-1.0.0.xml`](../spec/files/v2.7.0/L100_Audit-1.0.0.xml) covers 123 of 5,502 ft²), or the result is 0 or above 50 W/ft². Also deletes space-level equipment, including create_typical's elevators in buildings with 2+ floors.
+- **10 Windows** (`replace_baseline_windows`): U-factor (or 1 ÷ R-value), SHGC and VT of the first Window that has them (other buildings' windows are left out), applied to every window. The measure's window type is only a label, so BOSS sends the closest name it accepts. Skipped if no Window has all three, with a U-factor above 0, and SHGC and VT between 0 and 1. Window area stays the template's.
+- **11 Wall and roof insulation** (`modify_envelope_insulation`): the average R-value or U-factor of the WallSystems and RoofSystems, weighted by the `WallArea` and `RoofArea` on the Sections that link them, set on every exterior wall and roof by changing (or adding) the insulation layer. Walls and roof are handled separately: each keeps the template's insulation if the file gives no areas for it, or if neither R-values nor U-factors cover at least half of its area (BOSS doesn't mix the two). Skipped if neither can be set. Slabs are not read.
+- **12 Report** (`openstudio_results`). Simulate with `-r` or `boss run_osw`.
 
-Steps 7 to 9 leave out proposed systems, but keep ones a `Completed`, `MV` or `Verified` Measure names and ones modified in place. The HVAC decision's rule is broader ([check 3](#nine-checks-decide-the-path)).
+Steps 5 and 8 to 11 leave out proposed systems, but keep ones a `Completed`, `MV` or `Verified` Measure names and ones modified in place. The HVAC decision's rule is broader ([check 3](#nine-checks-decide-the-path)).
 
-An L100 OSW has 8 steps; an L200 OSW has 10, 11 with ventilation, or 12 with recovery (never both). A skipped step stays in the OSW with `__SKIP__ = true`. On both paths the HVAC is sized before steps 7 to 9, so sizing uses the template's lighting, plug loads and windows.
+An L100 OSW has 10 steps; an L200 OSW has 12, 13 with ventilation, or 14 with recovery (never both). A skipped step stays in the OSW with `__SKIP__ = true`.
+
+On both paths, the sizing run that sets efficiencies and the VAV minimum flows and outdoor air comes before steps 8 to 11, so it uses the template's lighting, plug loads, windows and insulation. On the L200 path it uses the audited infiltration; on the L100 path it is part of step 4, so it uses the template's. Capacities and other airflows stay autosized, so the simulation sizes them again with all the audited values.
 
 ## The XML difference is one block: HVACSystems
 
@@ -94,7 +107,7 @@ Outside `HVACSystems`, both paths read the file the same way. These excerpts com
 </Building>
 ```
 
-A missing `OccupancyClassification` stops the write with a one-line error. A missing weather source, floor area or year fails with a Ruby backtrace ([exit status and errors](../README.md#exit-status-and-errors)).
+A missing or unsupported `OccupancyClassification` stops the write with a one-line error; for an unsupported one, it lists those BOSS supports. A missing weather source, floor area or year fails with a Ruby backtrace ([exit status and errors](../README.md#exit-status-and-errors)).
 
 ### L100 path: a family name, or nothing
 
@@ -148,13 +161,13 @@ A missing `OccupancyClassification` stops the write with a one-line error. A mis
 
 The rooftop-AC rule requires all of this except the optional `FurnaceType`. Sources and deliveries must be in the same HVACSystem. A unique heating, cooling or condenser plant can be referenced across retained HVACSystems serving the modeled building. That includes reheat and chiller-to-condenser links. Any `PrincipalHVACSystemType` is ignored on this path.
 
-Neither path takes efficiencies, capacities, unit counts, recovery effectiveness, thermostats or water heating from the file, nor yet infiltration, schedules and wall, roof and slab R or U ([coming next](#coming-next-more-l200-inputs)).
+Neither path takes efficiencies, capacities, unit counts, recovery effectiveness, thermostats or water heating from the file, nor yet schedules or slab R or U ([not read yet](#not-read-yet)).
 
 ## Nine checks decide the path
 
 Any failure sends the whole building to the L100 path; one unmatched HVAC record anywhere is enough. Reasons go to the [planning log](../README.md#planning-log) and the [report's](../README.md#baselinebaseline_reportjson) `hvac.messages`: INFO for nothing to plan or family-level data only, WARN when detailed records fail.
 
-Notes (integrated outdoor air, Unknown ventilation, HRV or ERV, unreferenced sources) don't fail a check; `--no-allow-approximations` turns the policy (WARN) ones into failures at check 4.
+Notes (integrated outdoor air, Unknown ventilation, HRV or ERV, unreferenced sources) don't fail a check; `--no-allow-approximations` turns the policy ones, such as Unknown ventilation and HRV or ERV, into failures at check 4; unreferenced sources stay a warning.
 
 1. **Is there a `Systems/HVACSystems` element?** `No HVACSystems in the facility.`
 2. **Is the template supported?** The default year mapping always gives one. `-v CaliforniaTitle24` gives DEER templates, so it always takes the L100 path.
@@ -172,12 +185,12 @@ Notes (integrated outdoor air, Unknown ventilation, HRV or ERV, unreferenced sou
 
 The [README](../README.md#supported-configurations) lists the supported configurations, their measures and add-ons, and the systems that always take the L100 path. Two more limits:
 
-- The four-pipe fan coil and both hot-water reheat configurations need a natural gas boiler.
+- The four-pipe fan coil and both hot-water reheat configurations need a natural gas boiler. The fan coil and VAV with Hot Water Reheat also need an electric chiller with a cooling tower; an air-cooled chiller falls back.
 - With electric or hot-water baseboard and no ventilation add-on, the PTACs bring in outdoor air but the baseboard isn't sized for it. Zones can have unmet heating hours on the coldest days and after setback ([buildingsync-measures-gem#19](https://github.com/BuildingSync/buildingsync-measures-gem/issues/19)).
 
 ## Inside a zone: two comparisons
 
-Both pairs were run through BOSS. L200 detail changes the backup heat in the first, and adds outdoor air in the second.
+Both pairs were run through BOSS. L200 detail changes the backup heat in the first, and adds outdoor air in the second. The infiltration, lighting, window and insulation steps also run only for the L200 files, since the L100 files have no data for them.
 
 ### The example small office at Level 1 and at Level 2
 
@@ -247,15 +260,15 @@ Five planner stages (`check_inputs`, `exclude_proposed`, `check_matches`, `check
 
 The [overview flowchart](L200-baseline-HVAC-flowcharts/l200_flow_0_overview.svg) (from the [`.mmd`](L200-baseline-HVAC-flowcharts/l200_flow_0_overview.mmd) beside it) shows the same path at a higher level.
 
-## Coming next: more L200 inputs
+## Not read yet
 
-Two pull requests would add steps after `replace_baseline_windows`, on both paths. Files without the data keep today's baseline; `--require-detailed` still refuses these parts.
+Both paths keep the template's values for these:
 
-- **Infiltration** ([#34](https://github.com/BuildingSync/BOSS/pull/34)): `set_infiltration_by_ach` from the first `AirInfiltrationSystem` in ACH50 or ACHnatural; skipped otherwise. The Level 2 small office and the `l200_hvac` fixtures have 0.151 ACHnatural.
-- **Envelope insulation** ([#31](https://github.com/BuildingSync/BOSS/pull/31)): `modify_envelope_insulation` from wall, roof and slab R or U, weighted by Section areas. As written, #31 reads slab values directly under `FoundationSystem` instead of `GroundCouplings/GroundCoupling/SlabOnGrade`, so floors get no target.
+- **Slab R or U**: BOSS doesn't read `FoundationSystem`, and `modify_envelope_insulation` changes only floors exposed to outdoor air, not slabs on the ground.
+- **Schedules**: buildingsync-measures-gem has `modify_schedules`, but BOSS has no step for it.
 
-A BOSS step for buildingsync-measures-gem's `modify_schedules` is planned but has no pull request yet.
+`--require-detailed` accepts only `hvac`. To see whether infiltration or insulation was skipped, look for `__SKIP__` in the OSW.
 
 ---
 
-Describes BOSS on `develop` at `b9d84c9`, after pull requests [#33](https://github.com/BuildingSync/BOSS/pull/33), [#46](https://github.com/BuildingSync/BOSS/pull/46) and [#49](https://github.com/BuildingSync/BOSS/pull/49) merged. Measure sources: buildingsync-measures-gem `02ac7fa` (a commit on its `develop` branch), ComStock `393de7b`, openstudio-model-articulation 0.12.2, openstudio-common-measures 0.12.3, openstudio-standards 0.8.2. Zone-comparison model details come from earlier runs with openstudio-standards 0.8.2 (OpenStudio 3.11.0 for the small office), or 0.8.5 and gem `57eec35` for the L200 PTAC file, whose measures behave the same at `02ac7fa`.
+Describes BOSS on `develop` at `584e927`. Measure sources: buildingsync-measures-gem `v0.1.1`, ComStock `393de7b`, openstudio-model-articulation 0.12.2, openstudio-common-measures 0.12.3, openstudio-standards 0.8.2. Zone-comparison model details come from earlier runs with openstudio-standards 0.8.2 (OpenStudio 3.11.0 for the small office), or 0.8.5 and gem `57eec35` for the L200 PTAC file, whose measures behave the same at `v0.1.1`.
