@@ -185,6 +185,9 @@ module BOSS
         BOSS.BOSS_logger.info("|\t|\t  found building type '#{standards_building_type}', bar division method '#{bar_division_method}'")
         return standards_building_type, bar_division_method
       end
+
+      raise BOSS::BaselineError.new("BOSS has no building type for OccupancyClassification '#{occupancy_classification}'. " \
+                                    "It supports: #{building_types_by_occupancy_classification.keys.join(', ')}", stage: 'input')
     end
 
     # tries to get total floor area from:

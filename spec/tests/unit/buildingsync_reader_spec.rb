@@ -273,6 +273,45 @@ RSpec.describe 'BuildingSyncReader' do
   end
 
   describe 'get_building_type_and_bar_division_method should' do
+    def reader_with_occupancy(occupancy_classification)
+      doc = REXML::Document.new wrap_in_site(<<~XML)
+        <Buildings>
+          <Building>
+            <OccupancyClassification>#{occupancy_classification}</OccupancyClassification>
+            <FloorAreas>
+              <FloorArea><FloorAreaType>Gross</FloorAreaType><FloorAreaValue>10000</FloorAreaValue></FloorArea>
+            </FloorAreas>
+          </Building>
+        </Buildings>
+      XML
+      BOSS::BuildingSyncReader.new(doc, nil, ASHRAE90_1)
+    end
+
+    it "find the building type of a strip mall" do
+      building_type, _bar_division_method = reader_with_occupancy("Retail-Strip mall").get_building_type_and_bar_division_method
+
+      expect(building_type).to eq "RetailStripmall"
+    end
+
+    it "raise an error that names an OccupancyClassification BOSS doesn't support" do
+      reader = reader_with_occupancy("Agricultural estate")
+
+      expect { reader.get_building_type_and_bar_division_method }
+        .to raise_error(BOSS::BaselineError, /no building type for OccupancyClassification 'Agricultural estate'. It supports: Retail,/)
+    end
+
+    it "only use names that BuildingSync and OpenStudio know" do
+      schema = File.read(File.expand_path('../../schemas/BuildingSync-2.7.0.xsd', __dir__))
+      openstudio_names = OpenstudioStandards::CreateTypical.get_building_types.map(&:to_s)
+      building_types = JSON.parse(File.read(BUILDING_TYPES_BY_OCCUPANCY_CLASSIFICATION_PATH))
+
+      building_types.each do |occupancy_classification, sizes|
+        expect(schema).to include("<xs:enumeration value=\"#{occupancy_classification}\"/>")
+        sizes.each do |size|
+          expect(openstudio_names).to include(*size["standards_building_type"].values)
+        end
+      end
+    end
   end
 
   describe 'get_total_floor_area should' do

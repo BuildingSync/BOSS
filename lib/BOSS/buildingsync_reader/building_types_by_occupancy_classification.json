@@ -50,7 +50,7 @@
       "min_floor_area": "75000"
     }
   ],
-  "StripMall": [
+  "Retail-Strip mall": [
     {
       "standards_building_type": {
         "ASHRAE90.1": "RetailStripmall",
@@ -64,7 +64,7 @@
     {
       "standards_building_type": {
         "ASHRAE90.1": "PrimarySchool",
-        "CaliforniaTitle24": "Epr"
+        "CaliforniaTitle24": "EPr"
       },
       "bar_division_method": "Single Space Type - Core and Perimeter",
       "system_type": "PVAV with reheat"
@@ -74,7 +74,7 @@
     {
       "standards_building_type": {
         "ASHRAE90.1": "PrimarySchool",
-        "CaliforniaTitle24": "Epr"
+        "CaliforniaTitle24": "EPr"
       },
       "bar_division_method": "Single Space Type - Core and Perimeter",
       "system_type": "PVAV with reheat"
