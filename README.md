@@ -54,7 +54,7 @@ The shipped manifest lives at [config/external_measure_repos.yml](config/externa
 
 - local measure roots: `lib/measures` (first in precedence)
 - external repository: comstock (`measures` and `resources/measures`), pinned to commit `393de7bf`; later revisions of its recovery measure require the `comstock-typical` gem, which BOSS does not bundle
-- external repository: [buildingsync-measures-gem](https://github.com/BuildingSync/buildingsync-measures-gem) (`lib/measures`), pinned to release tag `v0.1.0`. To develop against a local checkout, replace its `url`/`ref` with `local_path`, relative to `config/` (for example `local_path: ../../buildingsync-measures-gem`). BOSS uses that checkout as it is and does not check its commit.
+- external repository: [buildingsync-measures-gem](https://github.com/BuildingSync/buildingsync-measures-gem) (`lib/measures`), pinned to release tag `v0.1.1`. To develop against a local checkout, replace its `url`/`ref` with `local_path`, relative to `config/` (for example `local_path: ../../buildingsync-measures-gem`). BOSS uses that checkout as it is and does not check its commit.
 
 Each `ref` can be a release tag, a full 40-character commit SHA, or a branch. Prefer a release tag, or a full commit SHA when no release exists; a branch can change between installs, so the same inputs can produce a different baseline. Short SHAs are rejected. Repositories with `url`/`ref` are installed under `vendor/external_measures/<name>`.
 
@@ -180,10 +180,10 @@ Here L100 and L200 mean family-level HVAC records (`PrincipalHVACSystemType`) an
 [set_electric_equipment_loads_by_epd]: https://github.com/NatLabRockies/openstudio-common-measures-gem/tree/v0.12.3/lib/measures/set_electric_equipment_loads_by_epd
 [replace_baseline_windows]: https://github.com/NatLabRockies/comstock/blob/393de7bf86479537f42ea36c91dd2ec7ae1259ea/resources/measures/replace_baseline_windows/README.md
 [openstudio_results]: https://github.com/NatLabRockies/openstudio-common-measures-gem/blob/v0.12.3/lib/measures/openstudio_results/README.md
-[apply_hvac_topology_to_zone_scope]: https://github.com/BuildingSync/buildingsync-measures-gem/blob/v0.1.0/lib/measures/apply_hvac_topology_to_zone_scope/README.md
-[apply_standard_hvac_sizing_and_efficiency]: https://github.com/BuildingSync/buildingsync-measures-gem/blob/v0.1.0/lib/measures/apply_standard_hvac_sizing_and_efficiency/README.md
+[apply_hvac_topology_to_zone_scope]: https://github.com/BuildingSync/buildingsync-measures-gem/blob/v0.1.1/lib/measures/apply_hvac_topology_to_zone_scope/README.md
+[apply_standard_hvac_sizing_and_efficiency]: https://github.com/BuildingSync/buildingsync-measures-gem/blob/v0.1.1/lib/measures/apply_standard_hvac_sizing_and_efficiency/README.md
 [upgrade_hvac_exhaust_air_energy_or_heat_recovery]: https://github.com/NatLabRockies/comstock/blob/393de7bf86479537f42ea36c91dd2ec7ae1259ea/resources/measures/upgrade_hvac_exhaust_air_energy_or_heat_recovery/README.md
-[modify_existing_heat_recovery]: https://github.com/BuildingSync/buildingsync-measures-gem/blob/v0.1.0/lib/measures/modify_existing_heat_recovery/README.md
+[modify_existing_heat_recovery]: https://github.com/BuildingSync/buildingsync-measures-gem/blob/v0.1.1/lib/measures/modify_existing_heat_recovery/README.md
 
 The baseline OSW runs the measures in the table below, in this order. For each measure argument, the table gives the `BuildingSyncReader` function that sets it and the BuildingSync data it reads. This is not always a one-to-one relationship. The table covers both HVAC paths: the four HVAC measures after `create_typical_building_from_model` are added only to detailed HVAC baselines (see [L200 Baseline HVAC](#l200-baseline-hvac)). In the table below:
 
@@ -333,7 +333,7 @@ Matching:
 
 **A PTAC with hot water coil** is one `ZoneEquipment` Delivery, with no `Convection`, `Radiant`, `Other` or `FanBasedDistributionType`, that references the PTAC CoolingSource and a hot-water boiler HeatingSource as for `hot_water_baseboard`. It maps to `hot_water_ptac_coil`, with the same `boiler_fuel` rules.
 
-The measures-gem [mapping document](https://github.com/BuildingSync/buildingsync-measures-gem/blob/v0.1.0/docs/HVAC_MAPPING_AND_MIGRATION.md) and measure README support these configurations. BOSS treats the explicit form and the hot water coil as plain matches, also with `--no-allow-approximations`, with or without a DOAS where the configuration allows one.
+The measures-gem [mapping document](https://github.com/BuildingSync/buildingsync-measures-gem/blob/v0.1.1/docs/HVAC_MAPPING_AND_MIGRATION.md) and measure README support these configurations. BOSS treats the explicit form and the hot water coil as plain matches, also with `--no-allow-approximations`, with or without a DOAS where the configuration allows one.
 
 What the baseline builds: the central furnace option builds one constant-volume gas furnace air loop that serves every zone and supplies their outdoor air, plus one cooling-only PTAC without outdoor air in every zone. The baseboard options build a baseboard and a cooling-only PTAC in every zone, with a new boiler loop for hot water, and the PTACs supply the outdoor air unless a DOAS or ventilation-only configuration is also planned. The hot water coil option puts a hot-water coil in each PTAC, on a new boiler loop. A recorded `Quantity` other than 1 on the baseboard HeatingSource or the PTAC CoolingSource is reported as not transferred.
 
