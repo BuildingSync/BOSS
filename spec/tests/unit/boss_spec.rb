@@ -314,6 +314,16 @@ RSpec.describe BOSS::Boss do
       end
     end
 
+    it 'refuses a standard other than ASHRAE90.1 or CaliforniaTitle24, and writes nothing' do
+      Dir.mktmpdir do |dir|
+        ['ASHRAE', 'ashrae90.1', nil].each do |standard|
+          expect { described_class.write_baseline_osw(xml_path, dir, nil, standard) }
+            .to raise_error(BOSS::BaselineError, "Unknown standard '#{standard}'; use ASHRAE90.1 or CaliforniaTitle24")
+        end
+        expect(Dir.children(dir)).to be_empty
+      end
+    end
+
     it 'refuses an -o that names an existing file before planning or touching anything' do
       Dir.mktmpdir do |tmp|
         output_dir = File.join(tmp, 'a_file')

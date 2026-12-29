@@ -34,9 +34,9 @@ test_configs = [
   ['Reference-PrimarySchool-L100-Audit.xml', ASHRAE90_1, nil, 'v2.7.0'],
 ]
 
-# BOSS_SMOKE=1 runs a small representative subset of L100 files for local runs (CI does not set it).
-SMOKE_FILES = ['building_151.xml', 'example-smalloffice-level1.xml'].freeze
-test_configs = test_configs.select { |config| SMOKE_FILES.include?(config[0]) } if ENV['BOSS_SMOKE'] == '1'
+# BOSS_QUICK_TEST=1 runs a small representative subset of L100 files for local runs (CI does not set it).
+QUICK_TEST_FILES = ['building_151.xml', 'example-smalloffice-level1.xml'].freeze
+test_configs = test_configs.select { |config| QUICK_TEST_FILES.include?(config[0]) } if ENV['BOSS_QUICK_TEST'] == '1'
 
 # L200 topology baselines: file_name (under spec/files/v2.7.0) => [expected topology measures in step order,
 # template, known failure or nil]. A known failure is [pending reason, expected step error]: the example
@@ -77,10 +77,10 @@ TOPOLOGY_CONDITIONS = {
 }.freeze
 
 # The ComStock recovery example has its own assertions below. It is selected with the topology
-# examples (one list for smoke and sharding), so it runs in exactly one shard and not under BOSS_SMOKE.
+# examples (one list for the quick test and sharding), so it runs in exactly one shard and not under BOSS_QUICK_TEST.
 COMSTOCK_RECOVERY_FILE = 'Example_ASHRAE_L2_Report_l200_erv.xml'.freeze
 l200_files = topology_configs.keys + [COMSTOCK_RECOVERY_FILE]
-l200_files = [] if ENV['BOSS_SMOKE'] == '1'
+l200_files = [] if ENV['BOSS_QUICK_TEST'] == '1'
 
 # BOSS_SHARD / BOSS_SHARDS split the fixtures across parallel CI jobs.
 if ENV['BOSS_SHARDS']

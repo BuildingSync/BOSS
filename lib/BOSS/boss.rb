@@ -28,13 +28,13 @@ module BOSS
                               'service_hot_water'].freeze
 
     # Writes DIR/baseline/in.osw and DIR/baseline/baseline_report.json (BaselineReport), after
-    # removing any earlier pair. If it fails after the require_detailed and output folder checks,
+    # removing any earlier pair. If it fails after the option and output folder checks,
     # it writes only the report, with outcome 'failed', and raises: BaselineError for expected
     # failures, anything else as it was raised.
     # @param xml_file_path [String]
     # @param output_dir [String]
     # @param epw_file_path [String] if provided, full/path/to/my.epw
-    # @param standard_to_be_used [String]
+    # @param standard_to_be_used [String] 'ASHRAE90.1' or 'CaliforniaTitle24'
     # @param require_detailed [Array<String>] parts that must be built from the file's data (accepted
     #   today: 'hvac', which raises instead of falling back to create_typical HVAC); comma-separated
     #   values are split
@@ -46,6 +46,10 @@ module BOSS
     def write_baseline_osw(xml_file_path, output_dir, epw_file_path, standard_to_be_used, require_detailed: [],
                            allow_approximations: true)
       require_detailed = required_detailed_parts(require_detailed)
+      if ![ASHRAE90_1, CA_TITLE24].include?(standard_to_be_used)
+        raise BaselineError.new("Unknown standard '#{standard_to_be_used}'; use #{ASHRAE90_1} or #{CA_TITLE24}", stage: 'options')
+      end
+
       osw_path = File.join(output_dir, 'baseline', 'in.osw')
       report_path = BaselineReport.path(output_dir)
       [output_dir, File.dirname(osw_path)].each do |dir|
