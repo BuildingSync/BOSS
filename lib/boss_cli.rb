@@ -50,7 +50,7 @@ module BOSS
     option :output_path, required: true, aliases: '-o', banner: 'DIR',
                          desc: 'folder to write into; BOSS writes DIR/baseline/in.osw and DIR/baseline/baseline_report.json'
     option :epw_path, aliases: '-w', banner: 'EPW', desc: 'path to weather file. If not given, one is derived from the BUILDINGSYNC_FILE.'
-    option :standard_version, aliases: '-v', banner: 'VERSION', desc: 'building standard to use (eg ASHRAE90.1 or CaliforniaTitle24). Defaults to ASHRAE90.1'
+    option :standard_version, aliases: '-v', banner: 'VERSION', desc: 'building standard to use (ASHRAE90.1 or CaliforniaTitle24). Defaults to ASHRAE90.1'
     option :run, type: :boolean, default: false, aliases: '-r',
                  desc: 'also simulate the baseline after writing it (same as boss run_osw -o DIR)'
     option :require_detailed, type: :array, default: [], banner: 'PARTS',

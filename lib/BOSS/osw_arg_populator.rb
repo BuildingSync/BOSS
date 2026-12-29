@@ -210,6 +210,9 @@ class OSWArgPopulator
     BOSS.BOSS_logger.info("")
   end
 
+  # SetLightingLoadsByLPD fails above this lpd (W/ft2)
+  LPD_MEASURE_LIMIT = 50
+
   def self.populate_set_lighting_loads_by_LPD_args(osw, bsync_reader)
     BOSS.BOSS_logger.info("++++++++++++++++++++++ populating measure SetLightingLoadsByLPD ++++++++++++++++++++")
     set_measure_argument = step_argument_setter(osw, "SetLightingLoadsByLPD")
@@ -230,13 +233,24 @@ class OSWArgPopulator
       return
     end
 
+    lpd = total_installed_power * 1000.0 / floor_area
+    if lpd > LPD_MEASURE_LIMIT
+      BOSS.BOSS_logger.warn("|\t  lighting power density #{lpd.round(2)} W/ft2 is above the measure's limit of " \
+                            "#{LPD_MEASURE_LIMIT} W/ft2, so the template LPD is kept; InstalledPower is in kW, " \
+                            "so check the file's values")
+      BOSS.BOSS_logger.info("|\t  measure requirements unmet. Skippping.")
+      BOSS.BOSS_logger.info("+++++++++++++++++++++++++++++++++++ skipped. ++++++++++++++++++++++++++++++++++++++++")
+      BOSS.BOSS_logger.info("")
+      set_measure_argument.call("__SKIP__", true)
+      return
+    end
+
     # Add args
     # -  __SKIP__
     set_measure_argument.call("__SKIP__", false)
     # space_type "entire building"
     # lpd
     BOSS.BOSS_logger.info("|\t- setting arg 'lpd'...")
-    lpd = total_installed_power * 1000.0 / floor_area
     BOSS.BOSS_logger.info("|\t  set to #{lpd}")
     set_measure_argument.call("lpd", lpd)
     # add_instance_all_spaces

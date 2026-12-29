@@ -51,6 +51,26 @@ RSpec.describe OSWArgPopulator do
     end
   end
 
+  describe '.populate_set_lighting_loads_by_LPD_args' do
+    def lighting_arguments(installed_power_kw)
+      reader = instance_double(BOSS::BuildingSyncReader, get_total_installed_power: installed_power_kw,
+                                                         get_total_floor_area: 1000.0)
+      osw = { steps: [] }
+      described_class.populate_set_lighting_loads_by_LPD_args(osw, reader)
+      osw[:steps].first[:arguments]
+    end
+
+    it 'converts kW to W/ft2, up to the 50 W/ft2 the measure accepts' do
+      expect(lighting_arguments(1.0)).to eq(__SKIP__: false, lpd: 1.0)
+      expect(lighting_arguments(50.0)).to eq(__SKIP__: false, lpd: 50.0)
+    end
+
+    it 'warns and skips the step above 50 W/ft2, as when InstalledPower is in W' do
+      expect(BOSS.BOSS_logger).to receive(:warn).with(/lighting power density 1000\.0 W\/ft2 is above the measure's limit of 50 W\/ft2/)
+      expect(lighting_arguments(1000.0)).to eq(__SKIP__: true)
+    end
+  end
+
   describe '.populate_create_typical_building_from_model_args' do
     def create_typical_arguments(add_hvac:, principal_type: 'PTHP')
       reader = instance_double(BOSS::BuildingSyncReader, get_standard_template: '90.1-2013',

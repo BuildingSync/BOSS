@@ -1,11 +1,11 @@
 # L200 baseline HVAC examples
 
 BuildingSync files whose detailed HVAC data maps to a buildingsync-measures-gem topology, so
-`BaselineHvacPlanner` builds the L200 baseline HVAC workflow instead of falling back to the L100
-generic HVAC workflow (`create_typical_building_from_model` with `add_hvac = true`).
+`BaselineHvacPlanner` builds detailed HVAC instead of falling back to system-type
+HVAC (`create_typical_building_from_model` with `add_hvac = true`).
 
 Each generated `l200_*.xml` file is `../example-smalloffice-level2-built-2012.xml` (template
-90.1-2013) with its `HVACSystem` replaced by one supported configuration. The new `HVACSystem`
+90.1-2010) with its `HVACSystem` replaced by one supported configuration. The new `HVACSystem`
 keeps the original `LinkedPremises`, which cover the whole building. An example can also take a
 `BUILDINGS` entry, which replaces the building's name, occupancy and floor areas.
 
@@ -51,8 +51,7 @@ After adding an example, consider adding it to `topology_configs` in
 `spec/tests/integration/write_and_run_osws_spec.rb`; each entry adds a full simulation. Every
 fixture here is simulated there; the NYC file uses DOE Ref Pre-1980.
 `l200_primaryschool_rtu_ac.xml` checks that the topology measures keep the `FanZoneExhaust` objects
-`create_typical_building_from_model` adds to the restroom and kitchen zones
-(BuildingSync/buildingsync-measures-gem#15, included in the pinned commit).
+`create_typical_building_from_model` adds to the restroom and kitchen zones.
 
 ## Coverage
 
@@ -81,5 +80,5 @@ Every plan ends with `apply_standard_hvac_sizing_and_efficiency`.
 | `Example_NYC_Energy_Efficiency_Report_Property_2_l200.xml` (hand-written, DOE Ref Pre-1980) | `hvac_heating_with_terminal_cooling` (`central_gas_furnace`) |
 
 Not covered: mapping-gap configurations (packaged/built-up VAV with electric reheat, water-loop
-heat pump, ground-source heat pump, chilled beam, radiant) always fall back to L100 until their
+heat pump, ground-source heat pump, chilled beam, radiant) always fall back to system-type HVAC until their
 gaps are resolved.
