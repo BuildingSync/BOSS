@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1010" width="1000" height="1010" role="img" aria-labelledby="codepath-title">
-<title id="codepath-title">Code path that builds the L200 baseline HVAC. bin/boss calls Boss.write_baseline_osw, which reads HVACSystems, the modeled Building, the template and the building type through BuildingSyncReader and calls BaselineHvacPlanner#plan. The plan runs nine stages in order: check_inputs, match, exclude_proposed, collect_notes, check_matches, group, check_compatibility, build_steps, add_sizing_and_recovery. The match stage sends HVACSystems to HvacConfigurationMatcher#match, which follows the mapping rules from buildingsync-measures-gem, and gets Results back; PremisesScope decides which links count as the modeled Building, for pairing, merging and checking; build_steps sends configurations to HvacStepBuilder#build and gets apply_hvac_topology_to_zone_scope steps back. Five stages can fall back to a fallback Plan, where create_typical gets add_hvac true and adds the HVAC. A topology Plan's steps go after create_typical with add_hvac false: topology steps, sizing, and ComStock recovery and the HRV or ERV retune step when audited. OSWArgPopulator fills the steps and Boss.write_baseline_osw writes baseline/in.osw. baseline_report.json is written next to in.osw, also when the write fails. At run time apply_hvac_topology_to_zone_scope loads and runs the topology measure, such as hvac_ptac.</title>
+<title id="codepath-title">Code path that builds the L200 baseline HVAC. bin/boss calls Boss.write_baseline_osw, which reads HVACSystems, the modeled Building, the template and the building type through BuildingSyncReader and calls BaselineHvacPlanner#plan. The plan runs nine stages in order: check_inputs, match, exclude_proposed, collect_notes, check_matches, group, check_compatibility, build_steps, add_sizing_and_recovery. The match stage sends HVACSystems to HvacConfigurationMatcher#match, which follows the mapping rules from buildingsync-measures-gem, and gets Results back; PremisesScope decides which links count as the modeled Building, for pairing, merging and checking; build_steps sends configurations to HvacStepBuilder#build and gets apply_hvac_topology_to_zone_scope steps back. Five stages can fall back to a fallback Plan, where create_typical gets add_hvac true and adds the HVAC. A topology Plan's steps go after create_typical (add_hvac false) and set_infiltration_by_ach: topology steps, sizing, and ComStock recovery and the HRV or ERV retune step when audited. OSWArgPopulator fills the steps and Boss.write_baseline_osw writes baseline/in.osw. baseline_report.json is written next to in.osw, also when the write fails. At run time apply_hvac_topology_to_zone_scope loads and runs the topology measure, such as hvac_ptac.</title>
 <style>
 text{font-family:"Libre Franklin",system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;fill:#1a1817;font-size:12px}
 .lt{font-size:13.5px;font-weight:800}
@@ -100,7 +100,7 @@ text{font-family:"Libre Franklin",system-ui,-apple-system,"Segoe UI",Roboto,Helv
 <path class="ar2" d="M490 416 V428" marker-end="url(#codepath-m2)"/>
 <rect class="cd2" x="363" y="430" width="254" height="40" rx="8"/>
 <text class="fm" x="375" y="447">group</text>
-<text x="375" y="463">configurations by measure + args</text>
+<text x="375" y="463">by measure, args, plants, air system</text>
 <path class="ar2" d="M490 470 V482" marker-end="url(#codepath-m2)"/>
 <rect class="cd2" x="363" y="484" width="254" height="40" rx="8"/>
 <text class="fm" x="375" y="501">check_compatibility</text>
@@ -177,40 +177,43 @@ text{font-family:"Libre Franklin",system-ui,-apple-system,"Segoe UI",Roboto,Helv
 
 <!-- in.osw band -->
 <rect class="lane0" x="16" y="750" width="970" height="120" rx="14"/>
-<path class="arf" d="M151 638 V744 H210 V768" marker-end="url(#codepath-mf)"/>
+<path class="arf" d="M151 638 V744 H198 V768" marker-end="url(#codepath-mf)"/>
 <path class="ar2" d="M490 710 V760" marker-end="url(#codepath-m2)"/>
 <text class="fl2" x="498" y="742">Plan.steps</text>
-<path d="M288 770 V762 H812 V770" fill="none" stroke="#0d7680" stroke-width="2"/>
+<path d="M372 770 V762 H808 V770" fill="none" stroke="#0d7680" stroke-width="2"/>
 <line class="rt" x1="40" y1="796" x2="960" y2="796"/>
-<rect class="cd" x="32" y="772" width="100" height="48" rx="8"/>
-<text class="ct" x="82" y="792" text-anchor="middle">Steps 1–3</text>
-<text class="cs" x="82" y="810" text-anchor="middle">setup, geometry</text>
-<rect class="cd" x="140" y="772" width="140" height="48" rx="8"/>
-<text class="fm" x="210" y="792" text-anchor="middle">create_typical</text>
-<text class="cs" x="210" y="810" text-anchor="middle">add_hvac: <tspan class="fl2">false</tspan> / <tspan class="flf">true</tspan></text>
-<rect class="cd2" x="288" y="772" width="140" height="48" rx="8"/>
-<text class="ct" x="358" y="792" text-anchor="middle">Audited HVAC</text>
-<text class="cs" x="358" y="810" text-anchor="middle">topology step(s)</text>
-<rect class="cd2" x="436" y="772" width="124" height="48" rx="8"/>
-<text class="ct" x="498" y="792" text-anchor="middle">Sizing</text>
-<text class="cs" x="498" y="810" text-anchor="middle">and efficiencies</text>
-<rect class="cdo" x="568" y="772" width="124" height="48" rx="8"/>
-<text class="ct" x="630" y="792" text-anchor="middle">Recovery</text>
-<text class="cs" x="630" y="810" text-anchor="middle">audited HRV/ERV</text>
-<rect class="cdo" x="700" y="772" width="112" height="48" rx="8"/>
+<rect class="cd" x="32" y="772" width="96" height="48" rx="8"/>
+<text class="ct" x="80" y="792" text-anchor="middle">Steps 1–3</text>
+<text class="cs" x="80" y="810" text-anchor="middle">setup, geometry</text>
+<rect class="cd" x="136" y="772" width="124" height="48" rx="8"/>
+<text class="fm" x="198" y="792" text-anchor="middle">create_typical</text>
+<text class="cs" x="198" y="810" text-anchor="middle" style="font-size:11px">add_hvac: <tspan class="fl2">false</tspan> / <tspan class="flf">true</tspan></text>
+<rect class="cd" x="268" y="772" width="96" height="48" rx="8"/>
+<text class="ct" x="316" y="792" text-anchor="middle">Infiltration</text>
+<text class="cs" x="316" y="810" text-anchor="middle">from the file</text>
+<rect class="cd2" x="372" y="772" width="108" height="48" rx="8"/>
+<text class="ct" x="426" y="792" text-anchor="middle">Audited HVAC</text>
+<text class="cs" x="426" y="810" text-anchor="middle">topology step(s)</text>
+<rect class="cd2" x="488" y="772" width="96" height="48" rx="8"/>
+<text class="ct" x="536" y="792" text-anchor="middle">Sizing</text>
+<text class="cs" x="536" y="810" text-anchor="middle">and efficiencies</text>
+<rect class="cdo" x="592" y="772" width="104" height="48" rx="8"/>
+<text class="ct" x="644" y="792" text-anchor="middle">Recovery</text>
+<text class="cs" x="644" y="810" text-anchor="middle">audited HRV/ERV</text>
+<rect class="cdo" x="704" y="772" width="104" height="48" rx="8"/>
 <text class="ct" x="756" y="792" text-anchor="middle">Retune</text>
 <text class="cs" x="756" y="810" text-anchor="middle">audited HRV/ERV</text>
-<rect class="cd" x="820" y="772" width="150" height="48" rx="8"/>
-<text class="ct" x="895" y="792" text-anchor="middle">Steps 7–10</text>
-<text class="cs" x="895" y="810" text-anchor="middle">loads, windows, report</text>
+<rect class="cd" x="816" y="772" width="154" height="48" rx="8"/>
+<text class="ct" x="893" y="792" text-anchor="middle">Steps 8–12</text>
+<text class="cs" x="893" y="810" text-anchor="middle">loads, envelope, report</text>
 <text class="lt" x="32" y="852">baseline/in.osw</text>
-<text class="ls" x="380" y="852">OSWArgPopulator fills the steps; Boss.write_baseline_osw writes the file</text>
+<text class="ls" x="440" y="852">OSWArgPopulator fills the steps; Boss.write_baseline_osw writes the file</text>
 
 <!-- run time and report -->
 <rect class="lane2" x="16" y="888" width="617" height="106" rx="14"/>
 <rect class="lane0" x="694" y="888" width="292" height="106" rx="14"/>
-<path class="ar" d="M358 820 V902" marker-end="url(#codepath-ma)"/>
-<text class="fl halo" x="366" y="881">runs</text>
+<path class="ar" d="M426 820 V902" marker-end="url(#codepath-ma)"/>
+<text class="fl halo" x="434" y="881">runs</text>
 <text class="lt" x="32" y="914">Run time</text>
 <text class="ls" x="32" y="934">OpenStudio runs in.osw</text>
 <text class="ls" x="32" y="952">(boss run_osw, or -r)</text>

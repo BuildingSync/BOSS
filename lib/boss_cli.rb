@@ -55,7 +55,7 @@ module BOSS
                  desc: 'also simulate the baseline after writing it (same as boss run_osw -o DIR)'
     option :require_detailed, type: :array, default: [], banner: 'PARTS',
                               desc: "Fail unless the listed parts are built from the file's data (accepted today: hvac). " \
-                                    'Other parts may still use prototype values; see baseline/baseline_report.json. ' \
+                                    'Other parts may still use prototype values. ' \
                                     'Give the option once, with every part (space- or comma-separated).'
     option :allow_approximations, type: :boolean, default: true,
                                   desc: 'accept HVAC records BOSS models by its own policy or approximately (such as heat or ' \
