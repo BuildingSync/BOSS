@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 230" width="400" height="230" role="img" aria-labelledby="ptacl200-title">
+<title id="ptacl200-title">L200 PTAC: each zone has an electric PTAC with outdoor air set to zero, and a separate ventilation-only air loop delivers untempered outdoor air to every zone</title>
+<style>
+text{font-family:"Libre Franklin",system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+</style>
+<rect x="0" y="0" width="400" height="230" fill="#fff6f2"/>
+<defs><marker id="ptacl200-ac" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#0d7680"/></marker></defs>
+<rect x="150" y="30" width="240" height="160" rx="8" fill="none" stroke="#1a1817" stroke-width="1.5"/>
+<text x="164" y="54" font-size="14" font-weight="600" fill="#1a1817">Zone (× 9)</text>
+<rect x="190" y="70" width="186" height="96" rx="8" fill="#cfe9ea" stroke="#0d7680" stroke-width="1.5"/>
+<text x="283" y="92" text-anchor="middle" font-size="14" font-weight="600" fill="#0d7680">PTAC (OA = 0)</text>
+<text x="283" y="112" text-anchor="middle" font-size="13" fill="#1a1817">DX cooling · cycling fan</text>
+<rect x="202" y="124" width="162" height="28" rx="5" fill="#0d7680"/>
+<text x="283" y="143" text-anchor="middle" font-size="13" font-weight="600" fill="#ffe3dc">heating coil: electric</text>
+<rect x="10" y="30" width="122" height="120" rx="8" fill="none" stroke="#0d7680" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="71" y="52" text-anchor="middle" font-size="13" font-weight="600" fill="#0d7680">Ventilation</text>
+<text x="71" y="68" text-anchor="middle" font-size="13" font-weight="600" fill="#0d7680">air loop (× 1)</text>
+<text x="71" y="92" text-anchor="middle" font-size="12.5" fill="#1a1817">outdoor air</text>
+<text x="71" y="110" text-anchor="middle" font-size="12.5" fill="#1a1817">+ fan</text>
+<text x="71" y="128" text-anchor="middle" font-size="12.5" fill="#1a1817">no coils</text>
+<line x1="132" y1="178" x2="170" y2="178" stroke="#0d7680" stroke-width="2.5" marker-end="url(#ptacl200-ac)"/>
+<path d="M71 150 V178 H132" fill="none" stroke="#0d7680" stroke-width="2.5"/>
+<text x="10" y="215" font-size="12.5" fill="#5e534e">CV terminal in every zone; the outdoor air is untempered.</text>
+</svg>
